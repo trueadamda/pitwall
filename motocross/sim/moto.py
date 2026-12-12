@@ -1126,6 +1126,8 @@ class Race:
         if r.gslope - slope > 0.15 and r.gslope > 0.1:
             slope = r.gslope
             gamma = math.atan(slope)
+            vh = v * math.cos(gamma)                  # the speed is along the face, not along the flat crest
+            sdot = vh * math.cos(r.psi) / max(0.3, 1 - k * r.d)
         vz = slope * sdot
         z0 = r.z
         self._advance(r, vh, dt)
