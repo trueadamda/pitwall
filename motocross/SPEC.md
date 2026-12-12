@@ -111,3 +111,138 @@ BikeRig = { root: Object3D,        // +X forward, +Y up, ground contact at y = 0
             lod: true/false }      // two levels of detail inside root (THREE.LOD) so 40 bikes run smoothly
 ```
 Budget: ≤ 40k triangles per bike + rider at the near LOD, ≤ 6k far. Team colour on the plastics and kit.
+
+---
+
+# v3 additions: weather, cooling, mud, vision, mechanics area, stamina (API `"mx3"`)
+
+Everything in v2 still holds; v2 bots keep working (new controls default to "off"/auto). Bots opt in with `API = "mx3"`
+(only informational).
+
+## 5. Weather
+
+`run_event.py --weather clear|heat|rain|drying|storm|random` (default `clear`). One preset per event; rain intensity
+follows a per-moto timeline.
+
+| Preset | Ambient | Rain timeline | Start moisture |
+|---|---|---|---|
+| `clear` | 21 °C | none | 0.25 |
+| `heat` | 36 °C | none; the track bakes to 0 ("blue-groove") | 0.15 |
+| `rain` | 14 °C | steady 0.6–0.9 all event | 0.85 |
+| `drying` | 18 °C | none after the gate drops | 0.9, the racing line dries first |
+| `storm` | 24 °C | dry Moto 1 start, rain arrives 35–60 % into Moto 1 and keeps on | 0.25 |
+
+Surface moisture lives on the wear grid (1 m rows × 17 bins, 0 bone dry .. 1 standing water). Rain adds to every
+cell, sun/heat dries every cell, and with no rain each pass over a cell dries it (traffic packs a dry line).
+Effects:
+- **Grip** = v2 grip × compound factor(moisture) × blue-groove factor (heat, moisture < 0.15: 0.90; `hard` tyre 0.96).
+- **Ruts** dig up to 3× faster when wet.
+- **Jump faces** in mud lose launch speed (up to 12 % at moisture 1) — triples get risky.
+- **Mud** packs on the bike (`packed_mud_kg`): from wet ground in proportion to speed, and much faster in another
+  rider's **roost** (0.5–12 m behind a rider on the gas, within 1.2 m sideways, both on the ground). Mud adds mass
+  (bike + rider 175 kg), clogs the radiator and dirties goggles. Some sheds by itself on dry ground.
+- **Heat**: hotter air cools less; tyres wear 1.6× faster on blue-groove.
+
+### Tyre compounds (`tire_compound`)
+| compound | dry grip | grip lost at moisture 1 | notes |
+|---|---|---|---|
+| `hard` | 1.00 | −38 % | best on blue-groove, slowest wear |
+| `intermediate` | 0.98 | −28 % | |
+| `soft_mud` | 0.93 | −16 % | squirms under braking and chunks knobs (2× wear) below moisture 0.3 |
+| `paddle` | 0.85 lateral | −25 % lateral, drive grip +30 % × moisture | 3× wear below moisture 0.3 |
+
+## 6. Cooling, overheating, DNF
+
+Coolant temperature (°C) rises with load (throttle × rpm × torque map aggression) and falls with airflow
+(speed, radiator clog, radiator protection, oversized radiator, fan) × (coolant − ambient).
+- Above **110 °C** the ECU pulls power (up to −35 % at the boiling point).
+- At the boiling point (**115 °C**, **128 °C** with `high_pressure_cap`) it steams: `is_steaming`, and
+  `coolant_level` drains (faster the hotter it is). At `coolant_level` 0 the engine **seizes: DNF**.
+- `engine_temp` (v2) is now `coolant_temp_c / boiling point`.
+
+## 7. Setup additions (`setup(ctx)`)
+
+```
+"tire_compound": "hard" | "intermediate" | "soft_mud" | "paddle"         ("intermediate")
+"radiator_protection": "none" | "mesh_sleeves" | "rubber_covers"         ("none")   airflow ×1 / ×0.90 / ×0.75, clog gain ×1 / ×0.4 / ×0.1
+"cooling_package": "standard" | "high_pressure_cap" | "oversized_rad"    ("standard") cap: boil 128 °C; rad: cooling ×1.3, +3 kg, mud catch ×1.2
+"mud_prep_kit": bool                                                     (false)    mud pickup ×0.6, coolant-safe intake; −2.5 % power when moisture < 0.3
+"vision_system": "tear_offs_20" | "laminated_14" | "roll_off"            ("tear_offs_20") charges 20 / 14 / 40; tear-offs can waste 1–2 extra in rain; roll-off sees only 70 m ahead
+"spring_preload_offset": -5 .. 15 (mm)                                   (0)        +stiffness per mm; mud's weight softens the bike, preload cancels it
+```
+`setup(ctx)` ctx also gets `weather` (see `state.weather` below).
+
+## 8. Controls added to `drive(state)`
+
+| Control | Type | Effect |
+|---|---|---|
+| `rider_stance` | 0..1 or missing | 0 sit, 1 stand. Standing soaks bumps/whoops/landings, costs stamina; sitting recovers stamina on smooth ground but gets bucked on rough. **Missing = auto** (stand on rough ground and in the air) |
+| `rider_pump` | 0..1 | Pump through whoops/rhythm and jump backsides: keeps speed, costs stamina |
+| `clear_vision` | bool | Pull a tear-off / advance the roll-off (rising edge): goggles clean, one charge used |
+| `ecu_trim_mode` | `"full_power"` \| `"cool_lean"` \| `"wet_traction"` | cool_lean: −15 % torque above 70 % rpm, limiter −800, heat ×0.7. wet_traction: softer delivery, wheelspin builds 40 % slower, −8 % torque |
+| `radiator_fan_override` | 0..1 | Extra airflow at low speed; costs up to 3 % power |
+| `mud_shake_impulse` | bool | In the air only: sheds ~35 % of packed mud, unsettles the bike (roll/whip kick). 1 s cooldown |
+| `pit` | dict or None | Request a stop in the mechanics area at the next pass (see §9) |
+
+## 9. Mechanics area (pit lane)
+
+Off the right side of the start straight: entry at s = 15, box at s = 60, exit at s = 115 (lap line s = 0). A rider
+with a `pit` request when passing s = 15 dives in; the lane speed limit is **7.5 m/s**: entering faster adds a
+**5 s** hold. At the box the actions are done one after another, then the rider rejoins at s = 115.
+
+`pit = {"actions": [...], "setup": {...partial setup...}, "tire_compound": "..."}`
+
+| Action | Time | Does |
+|---|---|---|
+| `serve_penalty` | penalty owed | clears `penalty_owed` |
+| `goggles` | 4 s | goggle_dirt 0, charges refilled, radiator clog 0 |
+| `repair` | 8 s | bent bars straight, radiator leak fixed (coolant topped up) |
+| `setup` | 6 s | applies `suspension_stiffness`, `spring_preload_offset`, `radiator_protection`, `ecu_map` from `pit.setup` |
+| `tires` | 15 s | fresh rear tyre (`tire_grip` 1), compound from `pit.tire_compound` |
+
+Penalties (`penalty_owed`, seconds): pit-lane speeding 5 s; jumping (airtime > 0.9 s) through a **yellow flag**
+zone (40 m before to 10 m after a downed rider) 5 s; taking a rider out at a closing speed over 8 m/s 10 s. Unserved at the flag: 2 × owed is added
+to the finish time (re-sorted among riders on the same lap).
+
+Crash damage (random, more likely the harder the crash): **bent bars** (constant steering pull, `damage.bent_bars`
+−0.15..0.15) and **radiator leak** (`damage.radiator_leak`, coolant drains slowly). Fixed by `repair`.
+
+## 10. Stamina (fatigue v3)
+
+`stamina` 1..0 (v2 `fatigue` = 1 − stamina/stamina_max). Drains: standing, pumping, rough ground, hard landings,
+hard front braking on rough ground, crashes, hot weather, packed mud. Recovers: sitting on smooth ground. Below 0.3:
+lean/stance/pump respond slower, brakes and clutch get imprecise (more wash-outs, stalls). Carryover: Moto 2
+`stamina_max` = 1 − 0.15 × (how deep Moto 1 drained it), so emptying the tank in Moto 1 means starting Moto 2 at 85 %.
+
+## 11. Telemetry added to `state`
+
+- `me`: `coolant_temp_c, boil_c, is_steaming, coolant_level, radiator_clog_pct, packed_mud_kg, surface_moisture,
+  goggle_dirt_pct, tear_offs_remaining, stamina, stamina_max, damage {bent_bars, radiator_leak}, penalty_owed,
+  in_pit, dnf, ecu_trim_mode, tire_compound`
+- `weather`: `{preset, ambient_c, rain (0..1 now), forecast_trend ("drying" | "steady" | "rain_incoming"), moisture_mean}`
+- `me.surface_grip`: the tyre's grip factor on the ground under it right now (1 = dry baseline; moisture, compound,
+  blue-groove), and `me.roost` (0..1, how much of the rider ahead's roost we're eating).
+- `ahead[i]`: adds `moisture: [left, center, right]`. With dirty goggles the samples' `z`, `slope`, `curvature` get
+  noise ∝ `goggle_dirt_pct`; for bots that declare `API = "mx3"` the far end also goes blind (samples past
+  `(1 − dirt) × range` are `None`). v2 bots get the noise only.
+- `race.yellow_zones`: `[[from_s, to_s], ...]` — no big jumps (airtime > 0.9 s) inside them.
+- `pit_lane`: `{entry: 15, box: 60, exit: 115, speed_limit: 7.5, side: "right"}`
+
+## 12. Replay additions
+
+Frame fields appended (old viewers ignore extra fields, they read `fields`/`scale` by name):
+
+| field | scale | |
+|---|---|---|
+| coolant (°C) | 10 | |
+| mud (kg) | 10 | |
+| stamina | 1000 | |
+| goggles (dirt) | 1000 | |
+| clog | 1000 | |
+| rain (at the moment, same for all riders) | 1000 | |
+
+`flags` adds 8 = in mechanics area, 16 = steaming, 32 = DNF.
+Wear snapshots add a third grid after ruts and bumps: moisture × 255 (`wear.grids: ["rut","bump","moisture"]`).
+`event.json` adds `"weather": {preset, ambient_c, rain_timeline: {moto1: [[t, rain], ...], moto2: [...]}}`
+and `"pit_lane": {entry, box, exit, side}`. Events add kinds: `pit_in`, `pit_out`, `penalty`, `dnf`, `steam`,
+`rain` (rain starts/stops), `yellow`.

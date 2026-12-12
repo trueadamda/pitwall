@@ -4,6 +4,7 @@
   python -I run_event.py --minutes 3 --id quick   # a short test event
   python -I run_event.py --riders 10 --minutes 5  # smaller grid (styles dealt round-robin)
   python -I run_event.py --solo tuned --laps 3    # one bot alone on the fresh track: lap times, crashes
+  python -I run_event.py --weather storm          # clear | heat | rain | drying | storm | random (SPEC.md section 5)
 
 Run it at Idle priority (see SPEC house rules).
 """
@@ -13,6 +14,7 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "sim"))
 import moto, track as trk  # noqa: E402
+from weather import Weather  # noqa: E402
 
 STYLES = ["basic", "careful", "steady", "tuned", "adaptive"]
 COLORS = {"basic": ["#ff9f1a", "#ffb84d", "#ffd23f", "#e8890c"], "careful": ["#3ec1ff", "#7ee0ff", "#1f8fd6", "#a8ecff"],
@@ -66,16 +68,21 @@ def make_grid(n, styles):
 def solo(args):
     track = trk.Track(trk.NATIONAL)
     course = moto.Course(track)
+    course.wx = wx = Weather(args.weather, course.wn, course.NL, seed=args.seed, minutes=args.minutes)
     info = moto.track_info(track)
     mod = load_bot(args.solo, 1)
     call(mod, "init", info, dict(moto.PARAMS))
-    st = call(mod, "setup", dict(phase="qualifying", name="Solo", track=info, params=moto.PARAMS))
+    st = call(mod, "setup", dict(phase="qualifying", name="Solo", track=info, params=moto.PARAMS,
+                                 weather=wx.info("qualifying", 0.0, 60 * args.minutes)))
     r = moto.Rider("Solo " + args.solo, mod, "#fff", 1, 20, 0.0, st, args.solo)
+    r.fresh_moto(1.0, wx.ambient)
     race = moto.Race(course, [r], mode="qual", phase="qualifying", laps=args.laps, wear=False, record=False)
     t0 = time.time()
     race.run(max_t=args.laps * 400)
-    print("%s: laps %s  best %.2f  crashes %d  sim %.0f s in %.1f s  tire %.3f fuel %.3f heat %.3f %s" % (
-        args.solo, r.lap_times, r.best_lap or 0, r.crashes, race.t, time.time() - t0, r.tire, r.fuel, r.heat, r.log))
+    print("%s [%s]: laps %s  best %.2f  crashes %d  sim %.0f s in %.1f s  tire %.3f fuel %.3f coolant %.1f C "
+          "mud %.1f kg stamina %.2f%s %s" % (args.solo, wx.preset, r.lap_times, r.best_lap or 0, r.crashes, race.t,
+                                            time.time() - t0, r.tire, r.fuel, r.coolant, r.mud, r.stamina,
+                                            " DNF" if r.dnf else "", r.log))
     for e in race.events:
         print("  %7.1f %-6s %s" % (e["t"], e["kind"], e["text"]))
 
@@ -104,9 +111,10 @@ def run_moto(course, entries, mid, phase, args, log):
         r.reset(gate_d(e["gate"]))
         r.gate, r.crashes, r.best_lap, r.lap_times, r.log = e["gate"], 0, None, [], []
         r.mem = {}
+        r.yellows_hit = set()
         riders.append(r)
     race = moto.Race(course, riders, mode="moto", phase=phase, clock=args.minutes * 60.0, extra_laps=2,
-                     gate_at=3.0, wear=True, record=True, wear_every=60.0)
+                     gate_at=3.0, wear=True, record=True, wear_every=60.0, weather=course.wx)
     t0 = time.time()
 
     def progress(rc):
@@ -125,6 +133,8 @@ def main():
     ap.add_argument("--styles", default=",".join(STYLES))
     ap.add_argument("--solo")
     ap.add_argument("--laps", type=int, default=2)
+    ap.add_argument("--weather", default="clear")
+    ap.add_argument("--seed", type=int, default=1)
     a = ap.parse_args()
     if a.solo:
         return solo(a)
@@ -140,16 +150,20 @@ def main():
 
     track = trk.Track(trk.NATIONAL)
     course = moto.Course(track)
+    course.wx = wx = Weather(a.weather, course.wn, course.NL, seed=a.seed, minutes=a.minutes)
     info = moto.track_info(track)
     grid = make_grid(a.riders, a.styles.split(","))
-    log("event %s: %d riders, %.0f-minute motos, track %.0f m" % (eid, len(grid), a.minutes, track.length))
+    log("event %s: %d riders, %.0f-minute motos, track %.0f m, weather %s (%.0f C)" % (
+        eid, len(grid), a.minutes, track.length, wx.preset, wx.ambient))
+    wx_ctx = lambda ph: wx.info(ph, 0.0, a.minutes * 60.0)
     entries = []
     for i, g in enumerate(grid):
         mod = load_bot(g["bot"], i)
         call(mod, "init", info, dict(moto.PARAMS))
         e = dict(g, mod=mod)
         e["setup1"] = moto.clean_setup(call(mod, "setup", dict(phase="qualifying", name=g["name"], track=info,
-                                                               params=moto.PARAMS, minutes=a.minutes)))
+                                                               params=moto.PARAMS, minutes=a.minutes,
+                                                               weather=wx_ctx("moto1"))))
         e["rider"] = moto.Rider(g["name"], mod, g["color"], g["number"], 20, 0.0, e["setup1"], g["bot"])
         entries.append(e)
 
@@ -158,6 +172,7 @@ def main():
     qriders = [e["rider"] for e in entries]
     for r in qriders:
         r.reset(0.0)
+        r.fresh_moto(1.0, wx.ambient)
     q = moto.Race(course, qriders, mode="qual", phase="qualifying", laps=2, gate_at=3.0, wear=False, record=False)
     q.run(max_t=900)
     order = sorted(range(len(entries)), key=lambda i: entries[i]["rider"].best_lap or 9e9)
@@ -179,7 +194,7 @@ def main():
     for e in entries:
         r = e["rider"]
         r.apply_setup(e["setup1"])
-        r.tire, r.fuel, r.heat, r.fatigue = 1.0, 1.0, 0.45, 0.0
+        r.fresh_moto(1.0, wx.ambient)
     motos = []
     race1, res1, took1 = run_moto(course, entries, "moto1", "moto1", a, log)
     motos.append(write_moto(out_dir, "moto1", race1, res1, entries))
@@ -188,6 +203,7 @@ def main():
 
     # ---------------- intermission
     course.groom(0.85, 0.6)
+    wx.intermission(40.0, wx.rain_at("moto2", 0.0, a.minutes * 60.0))
     wear_after = course.summary()
     by_name = {r["name"]: r for r in res1}
     for e in entries:
@@ -196,13 +212,15 @@ def main():
         ctx = dict(phase="moto2", name=e["name"], track=info, params=moto.PARAMS, minutes=a.minutes,
                    moto1=[dict(pos=x["pos"], name=x["name"], laps=x["laps"], best_lap=x["best_lap"], crashes=x["crashes"])
                           for x in res1],
-                   me=dict(mine, setup=e["setup1"]), wear=wear_after,
+                   me=dict(mine, setup=e["setup1"]), wear=wear_after, weather=wx_ctx("moto2"),
+                   moisture=[[round(float(x), 3) for x in row] for row in wx.m],
                    rut=[[round(x, 3) for x in row] for row in course.rut],
                    rough=[[round(x, 3) for x in row] for row in course.bump])
         st = call(e["mod"], "setup", ctx)
         e["setup2"] = moto.clean_setup(st) if st is not None else e["setup1"]
+        depth = 1.0 - r.stamina_min           # how deep Moto 1 drained the tank
         r.apply_setup(e["setup2"])
-        r.tire, r.fuel, r.heat, r.fatigue = 1.0, 1.0, 0.45, r.fatigue * 0.5
+        r.fresh_moto(1.0 - 0.15 * depth, wx.ambient)
     order2 = [next(i for i, e in enumerate(entries) if e["name"] == x["name"]) for x in res1]
     pick_gates(entries, order2, "moto2", dict(moto1=[x["name"] for x in res1]))
     race2, res2, took2 = run_moto(course, entries, "moto2", "moto2", a, log)
@@ -227,7 +245,9 @@ def main():
               qualifying=qual, setups=dict(moto1={e["name"]: e["setup1"] for e in entries},
                                            moto2={e["name"]: e["setup2"] for e in entries}),
               motos=motos, points=table, wear_summary=dict(moto1_end=wear1, moto2_start=wear_after, moto2_end=course.summary()),
-              minutes=a.minutes, sim_seconds=round(time.time() - t_start, 1))
+              minutes=a.minutes, sim_seconds=round(time.time() - t_start, 1),
+              weather=dict(wx.describe(), rain_timeline=dict(moto1=race1.rain_timeline, moto2=race2.rain_timeline)),
+              pit_lane=dict(moto.PIT_LANE))
     with open(os.path.join(out_dir, "event.json"), "w") as f:
         json.dump(ev, f, separators=(",", ":"))
     log("\nOVERALL")
@@ -256,7 +276,8 @@ def write_moto(out_dir, mid, race, res, entries):
                 clock_end=round(race.gate_at + race.clock, 2), finish_lap=race.finish_lap,
                 gates={e["name"]: e["gate"] for e in entries}, events=race.events, results=res,
                 wear=dict(file=mid + "_wear.bin", every=race.wear_every, t0=race.gate_at, rows=race.c.wn,
-                          bins=race.c.NL, snaps=len(race.wear_snaps), rut_scale=255 / moto.RUT_MAX, bump_scale=255))
+                          bins=race.c.NL, snaps=len(race.wear_snaps), rut_scale=255 / moto.RUT_MAX, bump_scale=255,
+                          grids=["rut", "bump", "moisture"], moisture_scale=255))
 
 
 def report(log, title, race, res, took):
@@ -264,12 +285,16 @@ def report(log, title, race, res, took):
     for x in res:
         lt = [t for t in x["lap_times"][1:]] or x["lap_times"]
         avg = sum(lt) / len(lt) if lt else 0
-        log("  P%-2d %-18s %-8s laps %2d  best %-7s avg %6.2f  crashes %d  tire %.2f fuel %.2f temp %.2f %s" % (
-            x["pos"], x["name"], x["bot"], x["laps"], x["best_lap"], avg, x["crashes"], x["tire"], x["fuel"],
-            x["engine_temp"], x["errors"] or ""))
+        log("  P%-2d %-18s %-8s laps %2d  best %-7s avg %6.2f  crashes %2d  tire %.2f coolant %5.1f C lvl %.2f "
+            "mud %4.1f kg stam %.2f (min %.2f) pen %2.0f%s %s" % (
+                x["pos"], x["name"], x["bot"], x["laps"], x["best_lap"], avg, x["crashes"], x["tire"], x["coolant_c"],
+                x["coolant_level"], x["mud_kg"], x["stamina"], x["stamina_min"], x["penalty_unserved"],
+                " DNF" if x["dnf"] else "", x["errors"] or ""))
     why = collections.Counter((x["rider"].split(" ")[-1] if x["rider"] else "", x.get("why")) for x in race.events
                               if x["kind"] == "crash")
-    log("  crashes by style/cause: " + ", ".join("%s %s x%d" % (k[0], k[1], n) for k, n in why.most_common()))
+    log("  crashes by style/cause: " + ", ".join("%s %s x%d" % (k[0], k[1], n) for k, n in why.most_common(25)))
+    kinds = collections.Counter(x["kind"] for x in race.events)
+    log("  events: " + ", ".join("%s %d" % kv for kv in sorted(kinds.items())))
 
 
 if __name__ == "__main__":

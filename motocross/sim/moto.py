@@ -1,4 +1,4 @@
-"""Motocross physics v2 and the race loop (API "mx2", see SPEC.md).
+"""Motocross physics v3 and the race loop (API "mx3", see SPEC.md; v2 bots still run).
 
 2.5D: along the track (s), across it (d) and up (z), with full ballistic jumps. Physics at 50 Hz, bots at 20 Hz.
 
@@ -22,6 +22,8 @@ crossing one at an angle unsettles the bike. Braking bumps cut grip and buck the
 import math
 import random
 from array import array
+
+from weather import Weather, grip_factors
 
 G = 9.81
 PHYS_HZ, BOT_HZ, FRAME_HZ, WEAR_HZ = 50, 20, 10, 10
@@ -48,10 +50,23 @@ DOWN_TIME = 3.0
 RUT_MAX = 0.38
 RUT_PASS, BUMP_PASS = 0.00085, 0.0032   # wear per pass at intensity 1
 SLIDE_CRASH = 0.7
+MASS0 = 175.0                   # bike + rider, kg
+WARN_C, BOIL_C, BOIL_CAP_C = 110.0, 115.0, 128.0
+PIT_IN, PIT_BOX, PIT_OUT, PIT_V = 15.0, 60.0, 115.0, 7.5
+PIT_TIMES = {"goggles": 4.0, "repair": 8.0, "setup": 6.0, "tires": 15.0}
+YELLOW_BEFORE, YELLOW_AFTER, YELLOW_AIR = 40.0, 10.0, 0.9
+TRIMS = ("full_power", "cool_lean", "wet_traction")
+PROTECTION = {"none": (1.0, 1.0), "mesh_sleeves": (0.90, 0.4), "rubber_covers": (0.75, 0.1)}   # airflow, clog gain
+VISION = {"tear_offs_20": (20, 100), "laminated_14": (14, 100), "roll_off": (40, 70)}           # charges, metres seen
 
 DEFAULT_SETUP = {"ecu_map": {"torque_curve": [.55, .65, .75, .85, .92, .97, 1, 1, .95, .85],
                              "throttle_response": 0.6, "engine_braking": 0.4, "rev_limiter": 12500},
-                 "suspension_stiffness": 0.5, "gear_ratio": 0.5}
+                 "suspension_stiffness": 0.5, "gear_ratio": 0.5,
+                 "tire_compound": "intermediate", "radiator_protection": "none", "cooling_package": "standard",
+                 "mud_prep_kit": False, "vision_system": "tear_offs_20", "spring_preload_offset": 0.0}
+CHOICES = {"tire_compound": ("hard", "intermediate", "soft_mud", "paddle"),
+           "radiator_protection": tuple(PROTECTION), "cooling_package": ("standard", "high_pressure_cap", "oversized_rad"),
+           "vision_system": tuple(VISION)}
 DEFAULT_MEAN_TORQUE = sum(DEFAULT_SETUP["ecu_map"]["torque_curve"]) / 10
 
 PARAMS = dict(g=G, mu=MU, lean_max=LEAN_MAX, lean_rate=LEAN_RATE, steer_lean=STEER_LEAN, leanx_lean=LEANX_LEAN,
@@ -62,11 +77,16 @@ PARAMS = dict(g=G, mu=MU, lean_max=LEAN_MAX, lean_rate=LEAN_RATE, steer_lean=STE
               air_spin_damp=AIR_SPIN_DAMP, air_restore=AIR_RESTORE, takeoff_spin=TAKEOFF_SPIN, scrub_cut=SCRUB_CUT,
               crash_pitch=CRASH_PITCH, hard_pitch=HARD_PITCH, crash_whip=CRASH_WHIP, crash_roll=CRASH_ROLL,
               down_time=DOWN_TIME, rut_max=RUT_MAX, phys_hz=PHYS_HZ, bot_hz=BOT_HZ, step=0.25,
-              grip_tire=0.22, grip_rough=0.22, wheelbase=1.48)
-NAMES = ("throttle", "clutch", "front_brake", "rear_brake", "steer", "rider_lean_x", "rider_lean_y")
+              grip_tire=0.22, grip_rough=0.22, wheelbase=1.48, mass=MASS0, warn_c=WARN_C, boil_c=BOIL_C,
+              boil_cap_c=BOIL_CAP_C, pit_times=PIT_TIMES)
+PIT_LANE = dict(entry=PIT_IN, box=PIT_BOX, exit=PIT_OUT, speed_limit=PIT_V, side="right")
+NAMES = ("throttle", "clutch", "front_brake", "rear_brake", "steer", "rider_lean_x", "rider_lean_y",
+         "rider_pump", "radiator_fan_override")
 FIELDS = ["s", "d", "z", "pitch", "roll", "yaw", "susp_f", "rpm", "tire",
-          "v", "flags", "lap", "throttle", "brake", "steer", "susp_r", "gear", "down"]
-SCALE = [10, 100, 100, 1000, 1000, 1000, 1000, 0.1, 1000, 100, 1, 1, 1000, 1000, 1000, 1000, 1, 100]
+          "v", "flags", "lap", "throttle", "brake", "steer", "susp_r", "gear", "down",
+          "coolant", "mud", "stamina", "goggles", "clog", "rain"]
+SCALE = [10, 100, 100, 1000, 1000, 1000, 1000, 0.1, 1000, 100, 1, 1, 1000, 1000, 1000, 1000, 1, 100,
+         10, 10, 1000, 1000, 1000, 1000]
 AMA = [25, 22, 20, 18, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
 
 
@@ -76,7 +96,8 @@ def clamp(x, lo, hi):
 
 def clean_setup(raw):
     """A bot's setup with every value present and in range."""
-    out = {"ecu_map": dict(DEFAULT_SETUP["ecu_map"]), "suspension_stiffness": 0.5, "gear_ratio": 0.5}
+    out = {k: v for k, v in DEFAULT_SETUP.items()}
+    out["ecu_map"] = dict(DEFAULT_SETUP["ecu_map"])
     if not isinstance(raw, dict):
         return out
     em = raw.get("ecu_map") if isinstance(raw.get("ecu_map"), dict) else {}
@@ -96,6 +117,14 @@ def clean_setup(raw):
             out[k] = clamp(float(raw.get(k, out[k])), 0.0, 1.0)
         except (TypeError, ValueError):
             pass
+    for k, opts in CHOICES.items():
+        if raw.get(k) in opts:
+            out[k] = raw[k]
+    out["mud_prep_kit"] = bool(raw.get("mud_prep_kit", False))
+    try:
+        out["spring_preload_offset"] = clamp(float(raw.get("spring_preload_offset", 0.0)), -5.0, 15.0)
+    except (TypeError, ValueError):
+        pass
     return out
 
 
@@ -223,6 +252,8 @@ class Course:
             out.extend(min(255, int(x / RUT_MAX * 255 + 0.5)) for x in R)
         for B in self.bump:
             out.extend(min(255, int(x * 255 + 0.5)) for x in B)
+        if getattr(self, "wx", None) is not None:
+            out.extend(self.wx.snapshot_bytes())
         return bytes(out)
 
     def sync_track(self):
@@ -254,11 +285,23 @@ class Rider:
     def __init__(self, name, bot, color, number, gate, d0, setup, style=""):
         self.name, self.bot, self.color, self.number, self.gate, self.style = name, bot, color, number, gate, style
         self.rng = random.Random(name)
+        self.api3 = getattr(bot, "API", "") == "mx3"      # v2 bots never get blind (None) look-ahead samples
         self.apply_setup(setup)
         self.reset(d0)
         self.mem, self.log, self.crashes, self.best_lap, self.lap_start = {}, [], 0, None, None
         self.lap_times = []
-        self.tire, self.heat, self.fuel, self.fatigue = 1.0, 0.45, 1.0, 0.0
+        self.fresh_moto(1.0, 21.0)
+
+    def fresh_moto(self, stamina_max=1.0, ambient=21.0):
+        """Washed bike, fresh tyre, full fuel and coolant, damage fixed: the start of a session."""
+        self.tire, self.fuel = 1.0, 1.0
+        self.coolant, self.coolant_level, self.clog, self.mud, self.dirt = ambient + 45.0, 1.0, 0.0, 0.0, 0.0
+        self.heat = self.coolant / self.boil
+        self.charges = self.charges_max
+        self.stamina_max = self.stamina = self.stamina_min = stamina_max
+        self.fatigue = 1.0 - self.stamina
+        self.bent, self.leak, self.penalty, self.dnf = 0.0, False, 0.0, False
+        self.steaming = False
 
     def apply_setup(self, setup):
         self.setup = clean_setup(setup)
@@ -272,6 +315,20 @@ class Rider:
         self.kg = [12500.0 / vt * fin for vt in GEAR_TOP]           # rpm per m/s of rear wheel speed
         self.ag = [A_GEAR1 * kg / self.kg[0] for kg in self.kg]      # m/s^2 per unit torque
         self.aggr = (sum(self.curve) / 10 / DEFAULT_MEAN_TORQUE) * (0.6 + 0.4 * self.lim / 12500)
+        st = self.setup
+        self.compound = st["tire_compound"]
+        self.air_prot, self.clog_gain = PROTECTION[st["radiator_protection"]]
+        cp = st["cooling_package"]
+        self.boil = BOIL_CAP_C if cp == "high_pressure_cap" else BOIL_C
+        self.rad_cool = 1.3 if cp == "oversized_rad" else 1.0
+        self.rad_kg = 3.0 if cp == "oversized_rad" else 0.0
+        self.mud_catch = (1.2 if cp == "oversized_rad" else 1.0) * (0.6 if st["mud_prep_kit"] else 1.0)
+        self.prep = st["mud_prep_kit"]
+        self.charges_max, self.vis_range = VISION[st["vision_system"]]
+        self.preload = st["spring_preload_offset"]
+        self.stiff0 = self.stiff
+        if not hasattr(self, "charges"):
+            self.charges = self.charges_max
 
     def reset(self, d0, s0=0.5):
         self.s, self.d, self.z = s0, d0, 0.0
@@ -288,6 +345,11 @@ class Rider:
         self.a_brk, self.a_drv, self.lat = 0.0, 0.0, 0.0
         self.w_rut, self.w_bump, self.w_n, self.w_row = 0.0, 0.0, 0, int(s0)
         self.noise, self.rut_here, self.rough_here, self.wheelie = 0.0, 0.0, 0.0, False
+        self.moist_here, self.roost, self.stance, self.pump, self.stance_auto = 0.0, 0.0, 0.0, 0.0, True
+        self.trim, self.clear_prev, self.shake_prev, self.shake_cd = "full_power", False, False, 0.0
+        self.pit_req, self.pit_state, self.pit_timer, self.pit_hold, self.pit_actions = None, None, 0.0, 0.0, []
+        self.yellows_hit = set()
+        self.stance_cmd, self.pit_setup, self.wear_f, self.drive_f, self.grip_f = None, None, 1.0, 1.0, 1.0
 
 
 # ==================================================================== race
@@ -295,8 +357,22 @@ class Race:
     """mode "moto": 30:00 clock + 2 laps; "laps": first to `laps`; "qual": everyone alone (invisible), `laps` each."""
 
     def __init__(self, course, riders, mode="moto", phase="moto1", clock=1800.0, extra_laps=2, laps=2,
-                 gate_at=3.0, wear=True, record=True, wear_every=60.0, seed=1):
+                 gate_at=3.0, wear=True, record=True, wear_every=60.0, seed=1, weather=None):
         self.c, self.riders, self.mode, self.phase = course, riders, mode, phase
+        if weather is None:
+            weather = getattr(course, "wx", None) or Weather("clear", course.wn, course.NL, seed)
+        course.wx = self.wx = weather
+        if getattr(course, "ahead_wx", None) is not weather:     # look-ahead samples share the weather's lane lists
+            wn, lanes = course.wn, weather.lanes
+            for j, lst in enumerate(course.ahead):
+                for k, smp in enumerate(lst):
+                    smp["moisture"] = lanes[(j + k) % wn]
+            course.ahead_wx = weather
+        self.heat_wx = weather.ambient > 30
+        self.rain_timeline, self.yellow = [], []          # yellow: [s_down, until_t]
+        self.wx_info = weather.info(phase, 0.0, clock)
+        self.rain_prev = weather.rain_at(phase, 0.0, clock)
+        weather.rain = self.rain_prev
         self.clock, self.extra_laps, self.laps, self.gate_at = clock, extra_laps, laps, gate_at
         self.wear_on, self.record, self.wear_every = wear, record, wear_every
         self.t, self.events, self.done_at, self.finish_lap = 0.0, [], None, None
@@ -318,13 +394,38 @@ class Race:
                                 text=text, **kw))
 
     def crash(self, r, why):
+        speed = r.v if not r.air else math.hypot(r.vx, r.vz)
         r.down, r.air, r.v, r.vx, r.vz, r.crashes = DOWN_TIME, False, 0.0, 0.0, 0.0, r.crashes + 1
+        r.rpm, r.thr = IDLE, 0.0
         r.pitch_rate = r.roll_rate = r.whip = r.whip_rate = r.slip = r.slide = 0.0
         r.roll = math.copysign(1.3, r.roll or 1.0)
         r.z = self.c.height(r.s)
-        r.fatigue = min(1.0, r.fatigue + 0.03)
-        self.event("crash", r, "%s: %s" % (r.name, why), why=why, s=round(r.s, 1),
-                   section=self.c.track.section(r.s), lap=r.lap + 1)
+        r.stamina = max(0.0, r.stamina - 0.015)
+        hard = clamp(speed / 15.0, 0.0, 1.5)
+        dmg = []
+        if r.rng.random() < 0.06 + 0.08 * hard:
+            r.bent = clamp(r.bent + r.rng.choice((-1, 1)) * r.rng.uniform(0.04, 0.12), -0.15, 0.15)
+            dmg.append("bent bars")
+        if not r.leak and r.rng.random() < 0.015 + 0.04 * hard:
+            r.leak = True
+            dmg.append("radiator leak")
+        if self.mode != "qual":
+            self.yellow.append([r.s, self.t + DOWN_TIME + 2.0])
+        self.event("crash", r, "%s: %s%s" % (r.name, why, (" (" + ", ".join(dmg) + ")") if dmg else ""), why=why,
+                   s=round(r.s, 1), section=self.c.track.section(r.s), lap=r.lap + 1, damage=dmg)
+
+    def penalize(self, r, sec, why):
+        r.penalty += sec
+        self.event("penalty", r, "%s: +%.0f s stop-and-go, %s" % (r.name, sec, why), seconds=sec, why=why,
+                   owed=r.penalty)
+
+    def in_yellow(self, s):
+        L = self.c.L
+        for s0, until in self.yellow:
+            ds = (s - s0 + L / 2) % L - L / 2
+            if -YELLOW_BEFORE <= ds <= YELLOW_AFTER:
+                return s0
+        return None
 
     # ---------------------------------------------------------------- bot interface
     def order(self):
@@ -337,8 +438,14 @@ class Race:
             if self.finish_lap is not None:
                 ldr = self.order_cache[0]
                 ltg = max(0, self.finish_lap - ldr.lap)
-            return dict(clock_left=round(left, 2), laps_to_go=ltg, lap_length=self.c.L, gate=r.gate)
-        return dict(clock_left=None, laps_to_go=max(0, self.laps - r.lap), lap_length=self.c.L, gate=r.gate)
+            return dict(clock_left=round(left, 2), laps_to_go=ltg, lap_length=self.c.L, gate=r.gate,
+                        yellow_zones=self.yellow_zones())
+        return dict(clock_left=None, laps_to_go=max(0, self.laps - r.lap), lap_length=self.c.L, gate=r.gate,
+                    yellow_zones=[])
+
+    def yellow_zones(self):
+        L = self.c.L
+        return [[round((s0 - YELLOW_BEFORE) % L, 1), round((s0 + YELLOW_AFTER) % L, 1)] for s0, _ in self.yellow]
 
     def state_for(self, r, near):
         c = self.c
@@ -352,10 +459,38 @@ class Race:
                   rpm=0.0 if r.stalled else r.rpm, gear=r.gear, engine_temp=r.heat, fuel=r.fuel,
                   tire_grip=r.tire, fatigue=r.fatigue, down=max(0.0, r.down), stalled=r.stalled,
                   slope=c.sl[i], half_width=c.hw[i], rut=r.rut_here, rough=r.rough_here,
-                  sliding=r.slide, recovering=r.recover > 0)
+                  sliding=r.slide, recovering=r.recover > 0,
+                  coolant_temp_c=round(r.coolant, 2), boil_c=r.boil, is_steaming=r.steaming,
+                  coolant_level=round(r.coolant_level, 4), radiator_clog_pct=round(r.clog, 4),
+                  packed_mud_kg=round(r.mud, 3), surface_moisture=round(r.moist_here, 3),
+                  goggle_dirt_pct=round(r.dirt, 4), tear_offs_remaining=r.charges, stamina=round(r.stamina, 4),
+                  stamina_max=r.stamina_max, damage=dict(bent_bars=round(r.bent, 3), radiator_leak=r.leak),
+                  penalty_owed=r.penalty, in_pit=r.pit_state is not None, dnf=r.dnf, ecu_trim_mode=r.trim,
+                  tire_compound=r.compound, roost=round(r.roost, 3), surface_grip=round(r.grip_f, 3))
+        ahead = c.ahead[int(r.s) % c.wn]
+        if r.dirt > 0.05 or r.vis_range < 100:
+            ahead = self._blurred(r, ahead)
         return dict(t=round(self.t, 3), go=self.t >= self.gate_at, phase=self.phase, me=me,
-                    ahead=c.ahead[int(r.s) % c.wn], riders=near, race=self.race_info(r), mem=r.mem,
-                    params=PARAMS)
+                    ahead=ahead, riders=near, race=self.race_info(r), mem=r.mem,
+                    params=PARAMS, weather=self.wx_info, pit_lane=PIT_LANE)
+
+    def _blurred(self, r, ahead):
+        """Dirty goggles: noisy terrain and a blind far end."""
+        dirt = r.dirt
+        n_vis = max(5, int((1.0 - dirt) * r.vis_range)) if r.api3 else 100
+        if dirt <= 0.05:
+            return ahead[:n_vis] + [None] * (100 - n_vis)
+        g = r.rng.gauss
+        sz, ssl, sk = 0.35 * dirt, 0.2 * dirt, 0.012 * dirt
+        out = []
+        for smp in ahead[:n_vis]:
+            q = dict(smp)
+            q["z"] = smp["z"] + g(0.0, sz)
+            q["slope"] = smp["slope"] + g(0.0, ssl)
+            if smp["curvature"]:
+                q["curvature"] = smp["curvature"] + g(0.0, sk)
+            out.append(q)
+        return out + [None] * (100 - n_vis)
 
     def bot_tick(self):
         c, L = self.c, self.c.L
@@ -368,7 +503,7 @@ class Race:
                 self.event("pass_lead", ldr, "%s takes the lead" % ldr.name, lap=ldr.lap + 1)
             self.leader = ldr
         # who is near whom: one sorted sweep
-        live = [r for r in self.riders if r.finished is None] if self.mode != "qual" else []
+        live = [r for r in self.riders if r.finished is None and not r.dnf] if self.mode != "qual" else []
         live.sort(key=lambda r: r.s)
         n = len(live)
         near_of = {}
@@ -383,11 +518,26 @@ class Race:
                         ds = (o.s - r.s + L / 2) % L - L / 2
                         if ds * step < 0 or abs(ds) > 80:
                             break
+                        if o.pit_state is not None:
+                            continue
                         near.append(dict(name=o.name, ds=round(ds, 2), d=round(o.d, 2), speed=round(o.v, 2),
-                                         airborne=o.air, down=o.down > 0))
+                                         airborne=o.air, down=o.down > 0, _r=o))
             near_of[id(r)] = near
+        for r in self.riders:            # roost: the nearest rider just ahead on the gas, in line with us
+            ro = 0.0
+            if not r.air and r.pit_state is None:
+                for o in near_of.get(id(r), ()):
+                    if 0.5 < o["ds"] < 12.0 and abs(o["d"] - r.d) < 1.2 and not o["airborne"] and not o["down"]:
+                        ob = o["_r"]
+                        x = ob.thr * (1 - o["ds"] / 12.0) * min(1.0, ob.v / 8.0)
+                        if x > ro:
+                            ro = x
+            r.roost = ro
+        for near in near_of.values():
+            for o in near:
+                o.pop("_r", None)
         for r in self.riders:
-            if r.down > 0 or r.finished is not None:
+            if r.down > 0 or r.finished is not None or r.dnf:
                 continue
             try:
                 out = r.bot.drive(self.state_for(r, near_of.get(id(r), []))) or {}
@@ -404,13 +554,54 @@ class Race:
                 if x != x:
                     x = 0.0
                 cc[k] = clamp(x, -1.0, 1.0) if k in ("steer", "rider_lean_x", "rider_lean_y") else clamp(x, 0.0, 1.0)
+            if not isinstance(out, dict):
+                out = {}
+            self._extra_controls(r, out)
             if r.fatigue > 0:
                 r.noise = r.rng.gauss(0.0, 0.035 * r.fatigue)
+            if r.stamina < 0.3:          # arm pump: imprecise brakes and clutch
+                tired = (0.3 - r.stamina) / 0.3
+                cc["front_brake"] = clamp(cc["front_brake"] + r.rng.gauss(0.0, 0.12 * tired), 0.0, 1.0)
+                cc["clutch"] = clamp(cc["clutch"] + r.rng.gauss(0.0, 0.08 * tired), 0.0, 1.0)
+
+    def _extra_controls(self, r, out):
+        st = out.get("rider_stance")
+        try:
+            r.stance_cmd = None if st is None else clamp(float(st), 0.0, 1.0)
+        except (TypeError, ValueError):
+            r.stance_cmd = None
+        tm = out.get("ecu_trim_mode")
+        if tm in TRIMS:
+            r.trim = tm
+        cv = bool(out.get("clear_vision"))
+        if cv and not r.clear_prev and r.charges > 0:
+            r.charges -= 1
+            if r.setup["vision_system"] == "tear_offs_20" and self.wx.rain > 0.3 and r.rng.random() < 0.3:
+                r.charges = max(0, r.charges - r.rng.choice((1, 2)))     # water got between the layers
+            r.dirt = 0.03 if r.setup["vision_system"] == "roll_off" else 0.0
+        r.clear_prev = cv
+        sh = bool(out.get("mud_shake_impulse"))
+        if sh and not r.shake_prev and r.air and r.shake_cd <= 0:
+            shed = r.mud * 0.35
+            r.mud -= shed
+            r.roll_rate += r.rng.uniform(-1.4, 1.4)
+            r.whip_rate += r.rng.uniform(-1.2, 1.2)
+            r.shake_cd = 1.0
+        r.shake_prev = sh
+        if "pit" in out:
+            p = out.get("pit")
+            if isinstance(p, dict) and p.get("actions"):
+                r.pit_req = p
+            elif p is False:
+                r.pit_req = None
 
     # ---------------------------------------------------------------- physics
     def step(self, dt):
         go = self.t >= self.gate_at
+        amb = self.wx.ambient
         for r in self.riders:
+            if r.dnf:
+                continue
             if r.finished is not None:
                 self._coast(r, dt)
                 continue
@@ -418,25 +609,177 @@ class Race:
                 r.down -= dt
                 if r.down <= 0:
                     self._remount(r)
+                self._thermal(r, dt, amb, 0.0)
                 continue
             if not go:
                 self._gate(r, dt)
                 continue
+            if r.pit_state is not None:
+                self._pit(r, dt)
+                self._thermal(r, dt, amb, 0.0)
+                continue
+            self._body(r, dt)
+            s_before = r.s
             if r.air:
                 self._air(r, dt)
             else:
                 self._ground(r, dt)
             if r.recover > 0:
                 r.recover -= dt
-            # tyre, heat, fuel, fatigue
-            load = r.thr * (r.rpm / 12500.0)
-            r.heat += ((0.3 + 0.95 * load * r.aggr) - r.heat - 0.012 * r.v) * dt / 80.0
+            if r.shake_cd > 0:
+                r.shake_cd -= dt
+            # tyre, coolant, fuel, mud, goggles, stamina
+            load = r.thr * (r.rpm / 12500.0) * (0.3 if r.air or r.c["clutch"] > 0.5 else 1.0)   # free-revving: little load
             r.fuel = max(0.0, r.fuel - dt * 7.0e-4 * (0.15 + load * r.aggr))
-            r.tire = max(0.0, r.tire - dt * (3.0e-5 * load * r.aggr + 1.6e-3 * r.slip + 4e-4 * r.slide))
-            r.fatigue = min(1.0, r.fatigue + dt * (1 / 6000.0) * (1 + 3 * r.rough_here * r.v / 15))
+            r.tire = max(0.0, r.tire - dt * r.wear_f * (3.0e-5 * load * r.aggr + 1.6e-3 * r.slip + 4e-4 * r.slide))
+            self._thermal(r, dt, amb, load)
+            if r.dnf:
+                continue
+            self._mud(r, dt)
+            self._stamina(r, dt, amb)
+            if r.pit_req is not None and r.down <= 0 and not r.air and s_before < PIT_IN <= r.s \
+                    and r.finished is None and self.mode != "qual":
+                self._pit_enter(r)
+        if self.yellow:
+            self.yellow = [y for y in self.yellow if y[1] > self.t]
         if self.mode != "qual":
             self._contacts()
         self.t += dt
+
+    def _body(self, r, dt):
+        """Stance, pump and the bike's ride height (stiffness from setup, preload and the mud's weight)."""
+        tau = 0.12 if r.stamina >= 0.3 else 0.12 + 0.5 * (0.3 - r.stamina) / 0.3
+        if r.stance_cmd is None:     # auto: stand on rough ground, in whoops and in the air
+            want = 1.0 if (r.air or r.rough_here > 0.08 or self.c.whoop[int(r.s * 4.0) % self.c.n]) else 0.0
+        else:
+            want = r.stance_cmd
+        a = min(1.0, dt / tau)
+        r.stance += (want - r.stance) * a
+        r.pump += (r.c["rider_pump"] - r.pump) * a
+        r.stiff = clamp(r.stiff0 + 0.012 * r.preload - 0.01 * r.mud, 0.0, 1.0)
+
+    def _thermal(self, r, dt, amb, load):
+        """Coolant temperature: heat in from the engine, out through the radiator with the airflow."""
+        heat_in = 0.25 + 0.65 * min(1.0, r.rpm / 12500.0) + 2.0 * load * r.aggr
+        if r.trim == "cool_lean":
+            heat_in *= 0.7
+        flow = (0.6 + r.v / 15.0) * r.air_prot * r.rad_cool * (1.0 - 0.85 * r.clog) \
+            * (0.4 + 0.6 * r.coolant_level) + 0.5 * r.c["radiator_fan_override"]
+        r.coolant += (heat_in - 0.016 * flow * (r.coolant - amb)) * 0.5 * dt      # thermal mass: ~1 min to settle
+        if r.leak:
+            r.coolant_level = max(0.0, r.coolant_level - 0.0015 * dt)
+        steam = r.coolant >= r.boil
+        if steam:
+            r.coolant_level = max(0.0, r.coolant_level - 0.003 * (1.0 + min(3.0, (r.coolant - r.boil) / 10.0)) * dt)
+            if not r.steaming and self.mode != "qual":
+                self.event("steam", r, "%s is boiling over" % r.name, s=round(r.s, 1))
+        r.steaming = steam
+        r.heat = r.coolant / r.boil
+        if r.coolant_level <= 0.0 and not r.dnf:
+            r.dnf, r.v, r.air = True, 0.0, False
+            hw = self.c.hw[int(r.s * 4.0) % self.c.n]
+            r.d = math.copysign(hw + 2.0, r.d or -1.0)
+            r.z = self.c.height(r.s)
+            r.roll = 0.0
+            self.event("dnf", r, "%s: engine seized, DNF" % r.name, s=round(r.s, 1), lap=r.lap + 1)
+
+    def _mud(self, r, dt):
+        m = r.moist_here
+        wet = (m - 0.3) / 0.7 if m > 0.3 else 0.0
+        ro = r.roost
+        if not r.air:
+            r.mud += (0.006 * wet * r.v + 0.25 * ro * (0.2 + wet)) * r.mud_catch * dt
+            r.mud -= 0.01 * r.mud * (1 + r.v / 20.0) * (0.4 + 0.6 * (1 - wet)) * dt
+            if r.mud < 0:
+                r.mud = 0.0
+            r.clog = min(1.0, r.clog + (0.0004 * wet * r.v / 15.0 + 0.01 * ro * (0.05 + wet)) * r.clog_gain * dt)
+        rain = self.wx.rain
+        dust = 0.006 * ro if m < 0.2 else 0.0
+        r.dirt = min(1.0, r.dirt + (0.004 * rain + 0.03 * ro * wet + dust + 0.0015 * wet * r.v / 15.0) * dt)
+
+    def _stamina(self, r, dt, amb):
+        st, pu, rough = r.stance, r.pump, r.rough_here
+        drain = (0.00008 + 0.00025 * st + 0.0005 * pu + 0.0006 * rough * r.v / 15.0 * (1.3 - 0.6 * st)
+                 + 0.0008 * r.c["front_brake"] * rough + 0.00001 * max(0.0, amb - 25.0) + 0.000015 * r.mud)
+        if not r.air and st < 0.3 and rough < 0.05:
+            drain -= 0.00035 * (1.0 - st)
+        r.stamina = clamp(r.stamina - drain * dt, 0.0, r.stamina_max)
+        if r.stamina < r.stamina_min:
+            r.stamina_min = r.stamina
+        r.fatigue = 1.0 - r.stamina
+
+    # ---------------------------------------------------------------- mechanics area
+    def _pit_enter(self, r):
+        req, r.pit_req = r.pit_req, None
+        acts = [a for a in req.get("actions", []) if a in PIT_TIMES or a == "serve_penalty"]
+        if not acts:
+            return
+        r.pit_actions, r.pit_setup = acts, req
+        r.pit_hold = 0.0
+        if r.v > PIT_V + 0.4:
+            r.pit_hold = 5.0
+            self.event("penalty", r, "%s: pit-lane speeding, 5 s hold" % r.name, seconds=5.0, why="pit-lane speeding",
+                       owed=r.penalty)
+        r.pit_state = "in"
+        r.psi = r.whip = r.roll = r.slip = r.slide = 0.0
+        self.event("pit_in", r, "%s into the mechanics area (%s)" % (r.name, ", ".join(acts)), actions=acts,
+                   lap=r.lap + 1)
+
+    def _pit(self, r, dt):
+        c = self.c
+        hw = c.hw[int(r.s * 4.0) % c.n]
+        target_d = -(hw + 3.5)
+        r.d += (target_d - r.d) * min(1.0, 3.0 * dt)
+        r.air, r.pitch_rate = False, 0.0
+        r.gear, r.rpm = 1, IDLE + 1500
+        if r.pit_state == "in":
+            r.v = max(PIT_V, r.v - 6.0 * dt) if r.v > PIT_V else min(PIT_V, r.v + 3.0 * dt)
+            if r.s >= PIT_BOX - 0.5 * r.v * r.v / 5.0 and r.s < PIT_OUT:
+                r.v = max(0.0, r.v - 5.0 * dt)
+                if r.v <= 0.05 or r.s >= PIT_BOX:
+                    r.v = 0.0
+                    r.pit_state = "box"
+                    r.pit_timer = r.pit_hold + sum(r.penalty if a == "serve_penalty" else PIT_TIMES[a]
+                                                   for a in r.pit_actions)
+        elif r.pit_state == "box":
+            r.v = 0.0
+            r.pit_timer -= dt
+            if r.pit_timer <= 0:
+                self._pit_service(r)
+                r.pit_state = "out"
+        else:
+            r.v = min(PIT_V, r.v + 3.0 * dt)
+            if r.s >= PIT_OUT:
+                r.pit_state = None
+                r.d = -(hw - 1.0)
+                self.event("pit_out", r, "%s rejoins" % r.name, lap=r.lap + 1)
+        self._advance(r, r.v, dt)
+        r.z = c.height(r.s)
+        r.pitch = c.gam[int(r.s * 4.0) % c.n]
+
+    def _pit_service(self, r):
+        req = r.pit_setup or {}
+        for a in r.pit_actions:
+            if a == "serve_penalty":
+                r.penalty = 0.0
+            elif a == "goggles":
+                r.dirt, r.clog, r.charges = 0.0, 0.0, r.charges_max
+            elif a == "repair":
+                r.bent, r.leak = 0.0, False
+                r.coolant_level = 1.0
+            elif a == "setup" and isinstance(req.get("setup"), dict):
+                new = dict(r.setup)
+                for k in ("suspension_stiffness", "spring_preload_offset", "radiator_protection", "ecu_map"):
+                    if k in req["setup"]:
+                        new[k] = req["setup"][k]
+                r.apply_setup(new)
+            elif a == "tires":
+                r.tire = 1.0
+                if req.get("tire_compound") in CHOICES["tire_compound"]:
+                    new = dict(r.setup)
+                    new["tire_compound"] = req["tire_compound"]
+                    r.apply_setup(new)
+        r.pit_actions = []
 
     def _gate(self, r, dt):
         """Behind the gate: the bike is held; the engine revs with the clutch in (no stall before the drop)."""
@@ -449,6 +792,14 @@ class Race:
     def _remount(self, r):
         c = self.c
         i = c.idx(r.s)
+        if abs(c.sl[i]) > 0.12:     # marshals push the bike off a jump face to the next flattish ground
+            for step in range(1, 160):
+                j = (i + step) % c.n
+                if abs(c.sl[j]) < 0.08:
+                    r.s = (j + 0.5) / 4.0 + r.rng.uniform(0.0, 6.0)
+                    i = c.idx(r.s)
+                    r.d += r.rng.uniform(-2.5, 2.5)
+                    break
         hw = c.hw[i]
         r.down, r.v, r.psi, r.roll, r.pitch = 0.0, 0.0, 0.0, 0.0, c.gam[i]
         r.d = clamp(r.d, -hw + 0.6, hw - 0.6)
@@ -514,7 +865,8 @@ class Race:
             self.clock_out = True
             ldr = self.order()[0]
             self.finish_lap = ldr.lap + 1 + self.extra_laps
-            self.event("clock", ldr, "30:00 is up: %d more laps after this one" % self.extra_laps,
+            self.event("clock", ldr, "%d:%02d is up: %d more laps after this one" % (
+                int(self.clock) // 60, int(self.clock) % 60, self.extra_laps),
                        finish_lap=self.finish_lap)
 
     # ---------------------------------------------------------------- engine
@@ -565,12 +917,24 @@ class Race:
             tq = cv[j] + (cv[j + 1] - cv[j]) * (x - j)
         if r.rpm >= r.lim:
             tq = 0.0
-        if r.heat > 1.0:
-            tq *= max(0.5, 1 - 1.2 * (r.heat - 1.0))
+        if r.coolant > WARN_C:
+            tq *= 1.0 - 0.35 * min(1.0, (r.coolant - WARN_C) / (r.boil - WARN_C))
+        if r.trim == "cool_lean":
+            if r.rpm > 0.7 * RPM_MAX:
+                tq *= 0.85
+            if r.rpm >= r.lim - 800:
+                tq = 0.0
+        elif r.trim == "wet_traction":
+            tq *= 0.92
+        fan = cc["radiator_fan_override"]
+        if fan:
+            tq *= 1.0 - 0.03 * fan * min(1.0, r.rpm / r.lim)
+        if r.prep and r.moist_here < 0.3:
+            tq *= 0.975
         if r.shift_t > 0:
             tq = 0.0
         cap = min(1.0, e * 1.6)
-        a = tq * r.thr * cap * r.ag[g - 1]
+        a = tq * r.thr * cap * r.ag[g - 1] * MASS0 / (MASS0 + r.mud + r.rad_kg)
         a_eb = 0.0
         if r.thr < 0.1 and e > 0.5:
             a_eb = r.eb * 1.6 * min(1.0, r.rpm / r.lim) * e
@@ -589,12 +953,19 @@ class Race:
         rut = R[b]
         rough = c.bump[row][b]
         r.rut_here, r.rough_here = rut, rough
+        moist = float(self.wx.m[row, b])
+        r.moist_here = moist
         v = r.v
-        steer, lx, ly = cc["steer"], cc["rider_lean_x"], cc["rider_lean_y"]
+        steer, lx, ly = cc["steer"] + r.bent, cc["rider_lean_x"], cc["rider_lean_y"]
+        steer = -1.0 if steer < -1.0 else 1.0 if steer > 1.0 else steer
         fb, rb = cc["front_brake"], cc["rear_brake"]
         stiff = r.stiff
-        # ---- grip
-        mu = MU * (1 - PARAMS["grip_tire"] + PARAMS["grip_tire"] * r.tire) * (1 - PARAMS["grip_rough"] * rough)
+        stance, pump = r.stance, r.pump
+        # ---- grip: tyre wear, braking bumps, moisture vs compound, blue-groove
+        g_lat, g_drive, r.wear_f, g_brake = grip_factors(r.compound, moist, self.heat_wx)
+        r.grip_f = g_lat
+        mu = MU * (1 - PARAMS["grip_tire"] + PARAMS["grip_tire"] * r.tire) * (1 - PARAMS["grip_rough"] * rough) * g_lat
+        r.drive_f = g_drive / g_lat
         if r.fatigue > 0.5:
             mu *= 1 - 0.06 * (r.fatigue - 0.5)
         # ---- steering: lean target from the bars (counter-steer) and the body; direct steer at low speed
@@ -669,8 +1040,8 @@ class Race:
         # braking bumps: lose speed, buck the bike
         a_bump = 0.0
         if rough > 0.02 and v > 3:
-            soak = (0.6 + 0.8 * stiff) * (1 - 0.35 * max(0.0, -ly)) * (1 - 0.4 * min(1.0, 2 * rb))
-            a_bump = rough * v * 0.06 * (0.7 + 0.6 * stiff)
+            soak = (0.6 + 0.8 * stiff) * (1 - 0.35 * max(0.0, -ly)) * (1 - 0.4 * min(1.0, 2 * rb)) * (1.25 - 0.5 * stance)
+            a_bump = rough * v * 0.06 * (0.7 + 0.6 * stiff) * (1.1 - 0.25 * stance)
             buck = rough * v / 16.0 * soak * (1 + 0.5 * r.fatigue)
             if buck > 0.6:
                 r.slide += (buck - 0.6) * 1.6 * dt
@@ -685,9 +1056,9 @@ class Race:
         r.wheelie = a_drv > a_wheelie
         if r.wheelie:
             a_drv = a_wheelie + (a_drv - a_wheelie) * 0.3
-        rear = avail * (0.95 + 0.08 * max(0.0, -ly))
+        rear = avail * (0.95 + 0.08 * max(0.0, -ly)) * r.drive_f
         if a_drv > rear and v > 0.3 or (a_drv > rear and v <= 0.3 and a_drv > rear * 1.2):
-            r.slip = min(1.5, r.slip + (a_drv / max(rear, 0.5) - 1) * 6 * dt)
+            r.slip = min(1.5, r.slip + (a_drv / max(rear, 0.5) - 1) * (3.6 if r.trim == "wet_traction" else 6) * dt)
             a_drv = rear * 0.88
             if v > 3:                                   # fishtail on the loose dirt
                 r.psi += (r.rng.random() - 0.5) * r.slip * 1.2 * dt
@@ -695,8 +1066,8 @@ class Race:
                     r.slide += (r.slip - 0.35) * 0.8 * dt
         else:
             r.slip = max(0.0, r.slip - 4 * dt)
-        a_brk = (fb * FRONT_BRAKE + rb * REAR_BRAKE) * mu * G + a_eb
-        front_lim = 1.15 + 0.15 * max(0.0, ly)
+        a_brk = (fb * FRONT_BRAKE + rb * REAR_BRAKE) * mu * G * g_brake + a_eb
+        front_lim = (1.15 + 0.15 * max(0.0, ly)) * (0.92 if r.stamina < 0.3 else 1.0)
         if v > 5 and fb > 0.3 and lat > 0.35 and a_brk > front_lim * avail:
             self.crash(r, "WASHED THE FRONT")
             return
@@ -704,8 +1075,12 @@ class Race:
             r.slide += r.eb * rough * 0.4 * dt
         a_brk = min(a_brk, avail) if v > 0.05 else 0.0
         r.a_brk, r.a_drv, r.lat = a_brk, a_drv, lat
-        a = a_drv - a_brk - slide_drag - a_bump - DRAG * v * v - (ROLL_RES if v > 0.1 else 0.0) - G * c.sg[i]
+        a_pump = pump * 0.9 * min(1.0, -slope * 3.0) if slope < -0.08 else 0.0     # pumping a backside
+        a = a_drv - a_brk - slide_drag - a_bump - DRAG * v * v - (ROLL_RES * (1 + 1.5 * max(0.0, moist - 0.5)) if v > 0.1 else 0.0) \
+            - G * c.sg[i] + a_pump
         v = max(0.0, v + a * dt)
+        if slope > 0.25 and v < 1.2 and cc["throttle"] > 0.3 and not r.stalled:
+            v = 1.2         # stuck against a steep face: the rider paddles it up with his feet
         r.v = v
         vh = v * c.cg[i]
         sdot = vh * math.cos(r.psi) / max(0.3, 1 - k * r.d)
@@ -740,7 +1115,8 @@ class Race:
             soak_w = 0.12 + 0.2 * stiff
             slope *= soak_w
             gamma = math.atan(slope)
-            r.v = v = max(0.0, v - v * 0.035 * (0.8 + 0.4 * stiff) * (1 - 0.35 * max(0.0, -ly)) * dt)
+            r.v = v = max(0.0, v - v * 0.035 * (0.8 + 0.4 * stiff) * (1 - 0.35 * max(0.0, -ly))
+                          * (1.15 - 0.35 * stance - 0.25 * pump) * dt)
         vz = slope * sdot
         z0 = r.z
         self._advance(r, vh, dt)
@@ -759,8 +1135,9 @@ class Race:
         scrub = clamp((abs(r.face_steer) - 0.25) / 0.5, 0.0, 1.0) if jump else 0.0
         pop = (0.35 * r.face_back + 0.3 * (r.stiff - 0.5)) if jump else 0.0
         r.air, r.airtime, r.scrub = True, 0.0, scrub
-        r.vx = vh * (1 - 0.03 * scrub)
-        r.vz = vz * (1 - SCRUB_CUT * scrub) + pop
+        mudf = 1.0 - (0.12 * min(1.0, max(0.0, r.moist_here - 0.2) / 0.8) if jump else 0.0)
+        r.vx = vh * (1 - 0.03 * scrub) * mudf
+        r.vz = (vz * (1 - SCRUB_CUT * scrub) + pop) * mudf
         r.z = z_ball
         r.pitch = gamma * (1 - 0.5 * scrub)
         r.pitch_rate = TAKEOFF_SPIN - 0.45 * ly
@@ -809,7 +1186,12 @@ class Race:
         impact = -(-r.vx * sg + r.vz * cg)
         r.air = False
         fat = 1 - 0.08 * r.fatigue
-        crash_imp = (8.2 + 1.6 * stiff) * fat
+        if r.airtime > YELLOW_AIR and self.mode != "qual" and self.yellow:
+            y = self.in_yellow(r.s)
+            if y is not None and y not in r.yellows_hit:
+                r.yellows_hit.add(y)
+                self.penalize(r, 5.0, "jumped on a yellow flag")
+        crash_imp = (8.2 + 1.6 * stiff + 0.6 * r.stance) * fat
         hard_imp = (5.4 + 1.2 * stiff) * fat
         cap = 6.5 + 4.0 * stiff
         uphill = gl > 0.08
@@ -817,7 +1199,7 @@ class Race:
         bottomed = impact > cap
         whip, roll = abs(r.whip), abs(r.roll)
         r.whip = r.whip_rate = r.roll_rate = 0.0
-        r.fatigue = min(1.0, r.fatigue + 0.0004 * max(0.0, impact - 3))
+        r.stamina = max(0.0, r.stamina - 0.0004 * max(0.0, impact - 3) * (1.3 - 0.5 * r.stance))
         if r.airtime < 0.25:      # a hop over a crest: the bike follows the ground
             if impact > crash_imp:
                 self.crash(r, "CASED IT" if uphill else "FLAT LANDING")
@@ -865,7 +1247,7 @@ class Race:
 
     def _contacts(self):
         L = self.c.L
-        rs = [r for r in self.riders if r.down <= 0 and r.finished is None]
+        rs = [r for r in self.riders if r.down <= 0 and r.finished is None and not r.dnf and r.pit_state is None]
         rs.sort(key=lambda r: r.s)
         n = len(rs)
         for a in range(n):
@@ -880,9 +1262,13 @@ class Race:
                 if A.air != B.air or abs(A.d - B.d) >= 0.85 or B.down > 0 or A.down > 0:
                     continue
                 rel = A.v - B.v
+                if A.v < 2.5 and B.v < 2.5:      # a restart pile: bikes pick their way through each other
+                    continue
                 if rel > 6.5:
                     self.crash(A, "TOOK OUT %s" % B.name)
                     self.crash(B, "TAKEN OUT BY %s" % A.name)
+                    if rel > 8.0:
+                        self.penalize(A, 10.0, "took out %s" % B.name)
                 elif rel > 0:
                     A.v = B.v - 0.5 if B.v > 0.5 else 0.0
                     A.d += 0.15 if A.d >= B.d else -0.15
@@ -892,7 +1278,7 @@ class Race:
         c = self.c
         wn = c.wn
         for r in self.riders:
-            if r.w_n == 0 or r.down > 0 or r.finished is not None:
+            if r.w_n == 0 or r.down > 0 or r.finished is not None or r.dnf or r.pit_state is not None:
                 r.w_n, r.w_rut, r.w_bump, r.w_row = 0, 0.0, 0.0, int(r.s) % wn
                 continue
             row = int(r.s) % wn
@@ -901,8 +1287,12 @@ class Race:
                 ir = r.w_rut / r.w_n * RUT_PASS
                 ib = r.w_bump / r.w_n * BUMP_PASS
                 b = c.wbin(r.d, c.hw[int(r.s * 4.0) % c.n])
+                ir *= 1.0 + 2.0 * r.moist_here
+                wx = self.wx
                 for m in range(1, passed + 1):
-                    c.deposit((r.w_row + m) % wn, b, ir, ib)
+                    rw = (r.w_row + m) % wn
+                    c.deposit(rw, b, ir, ib)
+                    wx.pass_over(rw, b)
             r.w_n, r.w_rut, r.w_bump, r.w_row = 0, 0.0, 0.0, row
         c.refresh_lanes()
 
@@ -910,12 +1300,14 @@ class Race:
     def frame(self):
         c, out = self.c, self.frames
         for r in self.riders:
-            fl = (1 if r.air else 0) | (2 if r.down > 0 else 0) | (4 if r.finished is not None else 0)
+            fl = (1 if r.air else 0) | (2 if r.down > 0 else 0) | (4 if r.finished is not None else 0) \
+                | (8 if r.pit_state is not None else 0) | (16 if r.steaming else 0) | (32 if r.dnf else 0)
             cc = r.c
             vals = (r.s * 10, r.d * 100, r.z * 100, r.pitch * 1000, r.roll * 1000, (r.psi + r.whip) * 1000,
                     r.susp_f * 1000, (0.0 if r.stalled else r.rpm) * 0.1, r.tire * 1000, r.v * 100, fl, r.lap,
                     cc["throttle"] * 1000, max(cc["front_brake"], cc["rear_brake"]) * 1000, cc["steer"] * 1000,
-                    r.susp_r * 1000, r.gear, max(0.0, r.down) * 100)
+                    r.susp_r * 1000, r.gear, max(0.0, r.down) * 100,
+                    r.coolant * 10, r.mud * 10, r.stamina * 1000, r.dirt * 1000, r.clog * 1000, self.wx.rain * 1000)
             for x in vals:
                 x = int(round(x))
                 out.append(32767 if x > 32767 else -32768 if x < -32768 else x)
@@ -939,6 +1331,8 @@ class Race:
             k += 1
             if self.wear_on and k % wear_every == 0:
                 self.wear_tick()
+            if k % PHYS_HZ == 0:
+                self.weather_tick()
             if self.record and k % frame_every == 0:
                 self.frame()
             if self.wear_on and self.record and self.t >= next_snap:
@@ -947,7 +1341,7 @@ class Race:
             self._clock_check()
             if k % (PHYS_HZ * 60) == 0 and progress:
                 progress(self)
-            if all(r.finished is not None for r in self.riders):
+            if all(r.finished is not None or r.dnf for r in self.riders):
                 break
             if self.done_at is not None and self.t > self.done_at + after_done:
                 break
@@ -955,23 +1349,42 @@ class Race:
             self.wear_snaps.append(self.c.snapshot_bytes())
         return self.results()
 
+    def weather_tick(self):
+        wx = self.wx
+        tg = max(0.0, self.t - self.gate_at)
+        rain = wx.rain_at(self.phase, tg, self.clock)
+        if self.wear_on:
+            wx.tick(1.0, rain)
+        else:
+            wx.rain = rain
+        if (rain > 0.05) != (self.rain_prev > 0.05) and self.mode != "qual":
+            self.event("rain", None, "Rain is falling" if rain > 0.05 else "The rain has stopped", rain=round(rain, 2))
+        self.rain_prev = rain
+        if int(self.t) % 10 == 0:
+            self.rain_timeline.append([round(self.t, 1), round(rain, 3)])
+        self.wx_info = wx.info(self.phase, tg, self.clock)
+
     def results(self):
         res = []
-        order = self.order()
+        # unserved stop-and-go penalties: twice the time owed is added to the finish time
+        adj = lambda r: None if r.finished is None else r.finished + 2.0 * r.penalty
+        order = sorted(self.riders, key=lambda r: (-r.lap, adj(r) if r.finished is not None else 1e9, -r.dist))
         lead = order[0] if order else None
         for pos, r in enumerate(order, 1):
-            fin = None if r.finished is None else round(r.finished - self.gate_at, 2)
+            fin = None if r.finished is None else round(adj(r) - self.gate_at, 2)
             gap = None
             if lead is not None and r is not lead:
                 if r.lap < lead.lap:
                     gap = "+%d lap%s" % (lead.lap - r.lap, "s" if lead.lap - r.lap > 1 else "")
                 elif fin is not None and lead.finished is not None:
-                    gap = round(r.finished - lead.finished, 2)
+                    gap = round(adj(r) - adj(lead), 2)
             res.append(dict(pos=pos, name=r.name, bot=r.style, number=r.number, laps=r.lap, time=fin, gap=gap,
                             best_lap=None if r.best_lap is None else round(r.best_lap, 2), crashes=r.crashes,
                             finished=r.finished is not None, lap_times=r.lap_times, tire=round(r.tire, 3),
                             fuel=round(r.fuel, 3), engine_temp=round(r.heat, 3), fatigue=round(r.fatigue, 3),
-                            errors=r.log))
+                            errors=r.log, dnf=r.dnf, penalty_unserved=r.penalty, coolant_c=round(r.coolant, 1),
+                            coolant_level=round(r.coolant_level, 3), mud_kg=round(r.mud, 2), stamina=round(r.stamina, 3),
+                            stamina_min=round(r.stamina_min, 3), tear_offs=r.charges, compound=r.compound))
         return res
 
 
