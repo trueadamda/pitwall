@@ -246,3 +246,49 @@ Wear snapshots add a third grid after ruts and bumps: moisture × 255 (`wear.gri
 `event.json` adds `"weather": {preset, ambient_c, rain_timeline: {moto1: [[t, rain], ...], moto2: [...]}}`
 and `"pit_lane": {entry, box, exit, side}`. Events add kinds: `pit_in`, `pit_out`, `penalty`, `dnf`, `steam`,
 `rain` (rain starts/stops), `yellow`.
+
+---
+
+# v4: realism pass (physics bodies, collisions, generated tracks, site tab)
+
+## 13. Event shape
+
+- **Qualifying**: the whole entry (default 24, `--entries`), each alone, 2 laps. The **top 12** (`--grid`) race the motos.
+  Gate pick for the 12 as before (40 gates still exist; the 12 pick from them).
+- Motos: 12 riders.
+
+## 14. Physics v4 (sim/moto.py)
+
+- **Lean has inertia**: roll is a second-order system (roll rate with a max roll acceleration), so lean transitions are
+  smooth; no snapping. `params.roll_accel_max`.
+- **Suspension**: front and rear are spring-damper travel (0 extended .. 1 bottomed) with a chassis pitch degree of
+  freedom on the ground: the bike pitches with braking/drive, unloads over crests (wheels can leave the ground briefly),
+  compresses into faces and landings, and rebounds. `me.susp_front/susp_rear` keep their meaning.
+- **Collisions**: riders are bodies (bike ~1.9 m long, ~0.8 m wide). Contacts exchange momentum along the contact
+  normal; side bumps push riders apart and can unsettle (slide) or crash them depending on closing speed and lean;
+  hitting a **fallen bike or a rider on the ground** (or walking back to the bike) is a crash for the one who hits it
+  (and knocks the fallen bike/rider along). Crashes from contact name both riders in the event.
+- **Crashes are bodies too**: on a crash the rider is thrown (ballistic from the bike's velocity, + a random kick),
+  tumbles and slides to a stop; the bike slides/tumbles separately with friction. Then the rider gets up, walks
+  (~2.5 m/s) back to the bike, lifts it (~1.5 s), remounts (~1 s). `me.down` = seconds until riding again (estimate);
+  `me.crash_state` = "ejected" | "tumbling" | "lying" | "walking" | "lifting" | "remounting" | None.
+  Others see `riders[i].down` and `riders[i].bodies`: [{ds, d}] for the fallen bike and the rider when apart.
+- Gate area: no wear in the start pad (s < 12 m), and the pad is groomed flat between motos (no rut "cavern").
+
+## 15. Replay frame fields added (by name, as always)
+
+| field | scale | meaning |
+|---|---|---|
+| rs, rd, rz | 10, 100, 100 | rider body position (s, d, z) — equals the bike's when riding |
+| rstate | 1 | 0 riding, 1 ejected (airborne), 2 tumbling/sliding, 3 lying, 4 walking, 5 lifting bike, 6 remounting |
+| rpitch, rroll, ryaw | 1000 | rider body orientation (world-ish: yaw relative to track direction) while off the bike |
+
+While the rider is off the bike, `s, d, z, pitch, roll, yaw` are the **bike's** pose (lying on its side: roll ≈ ±1.4).
+Frames are still 10 Hz; the viewer interpolates.
+
+## 16. Tracks (sim/track.py)
+
+- `run_event.py --track national|<seed>`: `national` = the fixed layout; an integer = a generated outdoor track.
+- Jump profiles are smooth curves (kicker faces concave and steepening toward a rounded lip; landings convex then
+  concave run-out; tabletops with rounded edges), not straight ramps.
+- `event.json.track` adds `pit_lane` geometry and a `start_pad` (s range) for the viewer.

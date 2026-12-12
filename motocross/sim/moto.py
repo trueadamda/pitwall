@@ -29,7 +29,9 @@ G = 9.81
 PHYS_HZ, BOT_HZ, FRAME_HZ, WEAR_HZ = 50, 20, 10, 10
 MU = 0.85                       # loose dirt, fresh tyre, smooth ground
 LEAN_MAX = math.radians(52)
-LEAN_RATE = 2.6                 # rad/s at suspension_stiffness 0.5
+LEAN_RATE = 2.6                 # rad/s at suspension_stiffness 0.5 (max roll rate)
+ROLL_ACC = 14.0                 # rad/s^2: the most the rider can change the roll rate (lean has inertia)
+SUSP_TRAVEL, SUSP_HZ, SUSP_ZETA = 0.30, 1.8, 0.45
 STEER_LEAN, LEANX_LEAN = 0.88, 0.12   # share of LEAN_MAX that full steer / full lean_x ask for (at speed)
 DIRECT_STEER = 0.55             # 1/m curvature at full lock when steering directly (low speed)
 CS_V0, CS_SPAN = 1.5, 4.0       # counter-steering fades in from CS_V0 to CS_V0 + CS_SPAN m/s
@@ -53,6 +55,11 @@ SLIDE_CRASH = 0.7
 MASS0 = 175.0                   # bike + rider, kg
 WARN_C, BOIL_C, BOIL_CAP_C = 110.0, 115.0, 128.0
 PIT_IN, PIT_BOX, PIT_OUT, PIT_V = 15.0, 60.0, 115.0, 7.5
+START_PAD = 12.0                # m of concrete/hardpack behind and past the gate: never wears
+# crash bodies
+BIKE_SLIDE_MU, RIDER_SLIDE_MU = 0.7, 1.3          # a tumbling body loses a lot more than a sliding bike
+WALK_V, LIFT_T, REMOUNT_T = 2.5, 1.5, 1.0
+CRASH_STATES = {None: 0, "ejected": 1, "tumbling": 2, "lying": 3, "walking": 4, "lifting": 5, "remounting": 6}
 PIT_TIMES = {"goggles": 4.0, "repair": 8.0, "setup": 6.0, "tires": 15.0}
 YELLOW_BEFORE, YELLOW_AFTER, YELLOW_AIR = 40.0, 10.0, 0.9
 TRIMS = ("full_power", "cool_lean", "wet_traction")
@@ -77,6 +84,7 @@ PARAMS = dict(g=G, mu=MU, lean_max=LEAN_MAX, lean_rate=LEAN_RATE, steer_lean=STE
               air_spin_damp=AIR_SPIN_DAMP, air_restore=AIR_RESTORE, takeoff_spin=TAKEOFF_SPIN, scrub_cut=SCRUB_CUT,
               crash_pitch=CRASH_PITCH, hard_pitch=HARD_PITCH, crash_whip=CRASH_WHIP, crash_roll=CRASH_ROLL,
               down_time=DOWN_TIME, rut_max=RUT_MAX, phys_hz=PHYS_HZ, bot_hz=BOT_HZ, step=0.25,
+              roll_accel_max=ROLL_ACC, susp_travel=SUSP_TRAVEL, susp_hz=SUSP_HZ,
               grip_tire=0.22, grip_rough=0.22, wheelbase=1.48, mass=MASS0, warn_c=WARN_C, boil_c=BOIL_C,
               boil_cap_c=BOIL_CAP_C, pit_times=PIT_TIMES)
 PIT_LANE = dict(entry=PIT_IN, box=PIT_BOX, exit=PIT_OUT, speed_limit=PIT_V, side="right")
@@ -84,10 +92,17 @@ NAMES = ("throttle", "clutch", "front_brake", "rear_brake", "steer", "rider_lean
          "rider_pump", "radiator_fan_override")
 FIELDS = ["s", "d", "z", "pitch", "roll", "yaw", "susp_f", "rpm", "tire",
           "v", "flags", "lap", "throttle", "brake", "steer", "susp_r", "gear", "down",
-          "coolant", "mud", "stamina", "goggles", "clog", "rain"]
+          "coolant", "mud", "stamina", "goggles", "clog", "rain",
+          "rs", "rd", "rz", "rstate", "rpitch", "rroll", "ryaw"]
 SCALE = [10, 100, 100, 1000, 1000, 1000, 1000, 0.1, 1000, 100, 1, 1, 1000, 1000, 1000, 1000, 1, 100,
-         10, 10, 1000, 1000, 1000, 1000]
+         10, 10, 1000, 1000, 1000, 1000,
+         10, 100, 100, 1, 1000, 1000, 1000]
 AMA = [25, 22, 20, 18, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
+
+
+def _wrap(a):
+    """An angle into -pi..pi (tumbling bodies spin past the Int16 range otherwise)."""
+    return (a + math.pi) % (2 * math.pi) - math.pi
 
 
 def clamp(x, lo, hi):
@@ -238,11 +253,13 @@ class Course:
         self.dirty.clear()
 
     def groom(self, keep_ruts=0.85, keep_bumps=0.6):
+        pad = int(START_PAD)
         for row in range(self.wn):
             R, B = self.rut[row], self.bump[row]
+            k_r, k_b = (0.0, 0.0) if row < pad or row >= self.wn - 2 else (keep_ruts, keep_bumps)
             for b in range(self.NL):
-                R[b] *= keep_ruts
-                B[b] *= keep_bumps
+                R[b] *= k_r
+                B[b] *= k_b
             self.dirty.add(row)
         self.refresh_lanes()
 
@@ -347,6 +364,13 @@ class Rider:
         self.noise, self.rut_here, self.rough_here, self.wheelie = 0.0, 0.0, 0.0, False
         self.moist_here, self.roost, self.stance, self.pump, self.stance_auto = 0.0, 0.0, 0.0, 0.0, True
         self.gslope = 0.0
+        self.susp_fv = self.susp_rv = self.agf = self.agr = self.wpitch = self.wpitch_v = 0.0
+        self.vgf = self.vgr = None
+        self.crash_state, self.bike_air, self.state_t, self.lie_t = None, False, 0.0, 0.0
+        self.rs, self.rd, self.rz = s0, d0, 0.0
+        self.rpitch = self.rroll = self.ryaw = 0.0
+        self.bvs = self.bvd = self.bvz = self.broll_rate = self.bpitch_rate = self.byaw_rate = 0.0
+        self.rvs = self.rvd = self.rvz = self.rpitch_rate = self.rroll_rate = self.ryaw_rate = 0.0
         self.trim, self.clear_prev, self.shake_prev, self.shake_cd = "full_power", False, False, 0.0
         self.pit_req, self.pit_state, self.pit_timer, self.pit_hold, self.pit_actions = None, None, 0.0, 0.0, []
         self.yellows_hit = set()
@@ -395,12 +419,13 @@ class Race:
                                 text=text, **kw))
 
     def crash(self, r, why):
+        if r.down > 0:          # already on the ground: a second hit just adds to the slide
+            return
         speed = r.v if not r.air else math.hypot(r.vx, r.vz)
-        r.down, r.air, r.v, r.vx, r.vz, r.crashes = DOWN_TIME, False, 0.0, 0.0, 0.0, r.crashes + 1
+        self._eject(r, why, speed)
+        r.crashes += 1
         r.rpm, r.thr = IDLE, 0.0
-        r.pitch_rate = r.roll_rate = r.whip = r.whip_rate = r.slip = r.slide = 0.0
-        r.roll = math.copysign(1.3, r.roll or 1.0)
-        r.z = self.c.height(r.s)
+        r.slip = r.slide = 0.0
         r.stamina = max(0.0, r.stamina - 0.015)
         hard = clamp(speed / 15.0, 0.0, 1.5)
         dmg = []
@@ -410,10 +435,180 @@ class Race:
         if not r.leak and r.rng.random() < 0.015 + 0.04 * hard:
             r.leak = True
             dmg.append("radiator leak")
-        if self.mode != "qual":
-            self.yellow.append([r.s, self.t + DOWN_TIME + 2.0])
         self.event("crash", r, "%s: %s%s" % (r.name, why, (" (" + ", ".join(dmg) + ")") if dmg else ""), why=why,
                    s=round(r.s, 1), section=self.c.track.section(r.s), lap=r.lap + 1, damage=dmg)
+
+    def _eject(self, r, why, speed):
+        """The rider leaves the bike: both become bodies (track coords, velocities along s, d, z)."""
+        c = self.c
+        rng = r.rng
+        i = int(r.s * 4.0) % c.n
+        if r.air:
+            bvs, bvz = r.vx, r.vz
+        else:
+            bvs, bvz = r.v * c.cg[i], r.v * c.sg[i]
+        bvd = r.v * math.sin(r.psi) if not r.air else 0.0
+        side = math.copysign(1.0, r.roll or (rng.random() - 0.5))
+        # bike: keeps most of its momentum, falls onto its side, may cartwheel when fast
+        r.bvs, r.bvd, r.bvz = bvs * 0.9, bvd + side * rng.uniform(0.3, 1.2), max(bvz, 0.0) * 0.5
+        r.bike_air = r.air or bvz > 1.0
+        r.broll_rate = side * rng.uniform(2.0, 4.0)
+        r.bpitch_rate = (rng.uniform(-1, 1) * min(6.0, speed * 0.35)) if speed > 9 else 0.0
+        r.byaw_rate = rng.uniform(-1.5, 1.5) * min(1.0, speed / 10.0)
+        # rider: thrown; over the bars on nose-dives, cased jumps and hits from behind
+        otb = why in ("NOSE-DIVE", "CASED IT", "FLAT LANDING", "OVERJUMPED TO FLAT") or why.startswith("TAKEN OUT") \
+            or why.startswith("HIT ") or why.startswith("RAN OVER")
+        loop = why == "LOOPED OUT"
+        kick_up = rng.uniform(1.0, 2.5) + (min(4.0, speed * 0.2) if otb else 0.0)
+        fwd = 1.05 if otb else 0.8 if loop else 0.9
+        r.rs, r.rd, r.rz = r.s, r.d, r.z + 1.0
+        r.rvs = bvs * fwd + rng.uniform(-0.5, 0.5)
+        r.rvd = bvd + side * rng.uniform(0.5, 2.0) + rng.uniform(-0.8, 0.8)
+        r.rvz = max(bvz, 0.0) * 0.7 + kick_up
+        r.rpitch, r.rroll, r.ryaw = r.pitch, r.roll, r.psi
+        r.rpitch_rate = (rng.uniform(4, 9) if otb else -rng.uniform(2, 5) if loop else rng.uniform(-3, 3)) \
+            * min(1.0, speed / 8.0 + 0.3)
+        r.rroll_rate = side * rng.uniform(1.0, 5.0) * min(1.0, speed / 8.0 + 0.3)
+        r.ryaw_rate = rng.uniform(-2, 2)
+        r.crash_state = "ejected"
+        r.lie_t = 0.6 + 1.6 * rng.random() * min(1.0, speed / 15.0) + 0.8 * r.fatigue
+        r.state_t = 0.0
+        r.air, r.v, r.vx, r.vz = False, 0.0, 0.0, 0.0
+        r.pitch_rate = r.roll_rate = r.whip = r.whip_rate = 0.0
+        r.down = 3.0 + speed * 0.15
+        if self.mode != "qual":
+            self.yellow.append([r.s, self.t + 2.0, r])
+
+    def _bodies_step(self, r, dt):
+        """A crashed rider: the bike slides and settles, the rider flies, tumbles, lies, walks back and remounts."""
+        c = self.c
+        L = c.L
+        # ---- the bike
+        gz = c.height(r.s)
+        if r.bike_air:
+            r.bvz -= G * dt
+            r.z += r.bvz * dt
+            if r.z <= gz:
+                r.z = gz
+                r.bike_air = False
+                r.bvz = 0.0
+                r.bvs *= 0.7
+                r.bpitch_rate *= 0.4
+        else:
+            sp = math.hypot(r.bvs, r.bvd)
+            if sp > 0:
+                dec = BIKE_SLIDE_MU * G * dt
+                k = max(0.0, sp - dec) / sp
+                r.bvs *= k
+                r.bvd *= k
+            # downhill: gravity pulls a sliding bike along the slope
+            i = int(r.s * 4.0) % c.n
+            r.bvs -= G * c.sg[i] * 0.4 * dt if sp > 0.2 else 0.0
+            r.z = gz
+        r.s = (r.s + r.bvs * dt) % L
+        r.d += r.bvd * dt
+        hw = c.hw[int(r.s * 4.0) % c.n]
+        if abs(r.d) > hw + 2.5:         # into the fence / tuff blocks
+            r.d = math.copysign(hw + 2.5, r.d)
+            r.bvd = 0.0
+            r.bvs *= 0.5
+        r.roll += r.broll_rate * dt
+        if not r.bike_air and abs(r.roll) >= 1.4:
+            r.roll = math.copysign(1.4, r.roll)
+            r.broll_rate = 0.0
+        r.pitch += r.bpitch_rate * dt
+        r.psi += r.byaw_rate * dt
+        if not r.bike_air:
+            r.bpitch_rate *= max(0.0, 1 - 3.0 * dt)
+            r.byaw_rate *= max(0.0, 1 - 2.0 * dt)
+            gam = c.gam[int(r.s * 4.0) % c.n]
+            if abs(r.bpitch_rate) < 0.5:
+                r.pitch += (gam - r.pitch) * min(1.0, 4 * dt)
+        # ---- the rider
+        st = r.crash_state
+        r.state_t += dt
+        rgz = c.height(r.rs)
+        if st in ("ejected", "tumbling"):
+            if r.rz > rgz + 0.05 or r.rvz > 0:
+                r.rvz -= G * dt
+                r.rz += r.rvz * dt
+                if r.rz <= rgz:
+                    r.rz = rgz
+                    if r.rvz < -2.0:            # bounce and tumble
+                        r.rvz = -r.rvz * 0.25
+                        r.rvs *= 0.75
+                        r.rvd *= 0.75
+                        r.rpitch_rate *= 0.7
+                        r.rroll_rate *= 0.7
+                        r.crash_state = "tumbling"
+                    else:
+                        r.rvz = 0.0
+                        r.crash_state = "tumbling"
+            else:
+                r.rz = rgz
+                sp = math.hypot(r.rvs, r.rvd)
+                if sp > 0:
+                    k = max(0.0, sp - RIDER_SLIDE_MU * G * dt) / sp
+                    r.rvs *= k
+                    r.rvd *= k
+                r.rpitch_rate *= max(0.0, 1 - 2.5 * dt)
+                r.rroll_rate *= max(0.0, 1 - 2.5 * dt)
+                if sp < 0.3:
+                    r.crash_state, r.state_t = "lying", 0.0
+                    r.rvs = r.rvd = 0.0
+            r.rs = (r.rs + r.rvs * dt) % L
+            r.rd += r.rvd * dt
+            rhw = c.hw[int(r.rs * 4.0) % c.n]
+            if abs(r.rd) > rhw + 3.0:
+                r.rd = math.copysign(rhw + 3.0, r.rd)
+                r.rvd = 0.0
+            r.rpitch += r.rpitch_rate * dt
+            r.rroll += r.rroll_rate * dt
+            r.ryaw += r.ryaw_rate * dt
+        elif st == "lying":
+            r.rz = rgz
+            r.rpitch += (round(r.rpitch / math.pi) * math.pi - r.rpitch) * min(1.0, 3 * dt)     # flat on back/front
+            if r.state_t > r.lie_t:
+                r.crash_state, r.state_t = "walking", 0.0
+                r.rpitch, r.rroll = 0.0, 0.0
+        elif st == "walking":
+            ds = (r.s - r.rs + L / 2) % L - L / 2
+            dd = r.d - r.rd
+            dist = math.hypot(ds, dd)
+            if dist < 0.8 and not r.bike_air and abs(r.bvs) + abs(r.bvd) < 0.5:
+                r.crash_state, r.state_t = "lifting", 0.0
+            else:
+                step = min(dist, WALK_V * (1 - 0.4 * r.fatigue) * dt)
+                if dist > 1e-6:
+                    r.rs = (r.rs + ds / dist * step) % L
+                    r.rd += dd / dist * step
+                    r.ryaw = math.atan2(dd, ds)
+            r.rz = c.height(r.rs)
+        elif st == "lifting":
+            r.rz = rgz
+            r.roll += (0.0 - r.roll) * min(1.0, 2.5 * dt)
+            r.pitch += (c.gam[int(r.s * 4.0) % c.n] - r.pitch) * min(1.0, 3 * dt)
+            if r.state_t > LIFT_T:
+                r.crash_state, r.state_t = "remounting", 0.0
+                r.roll = 0.0
+                r.psi = 0.0
+        elif st == "remounting":
+            r.rs, r.rd, r.rz = r.s, r.d, r.z + 0.6 * min(1.0, r.state_t / REMOUNT_T)
+            if r.state_t > REMOUNT_T:
+                self._remount(r)
+                return
+        # estimate of the time left on the ground (bots read me.down / riders[].down)
+        if st in ("ejected", "tumbling"):
+            est = r.lie_t + 3.0 + LIFT_T + REMOUNT_T
+        elif st == "lying":
+            est = max(0.0, r.lie_t - r.state_t) + 2.0 + LIFT_T + REMOUNT_T
+        elif st == "walking":
+            est = abs((r.s - r.rs + L / 2) % L - L / 2) / WALK_V + LIFT_T + REMOUNT_T
+        elif st == "lifting":
+            est = LIFT_T - r.state_t + REMOUNT_T
+        else:
+            est = REMOUNT_T - r.state_t
+        r.down = max(0.05, est)
 
     def penalize(self, r, sec, why):
         r.penalty += sec
@@ -422,7 +617,7 @@ class Race:
 
     def in_yellow(self, s):
         L = self.c.L
-        for s0, until in self.yellow:
+        for s0, until, *_ in self.yellow:
             ds = (s - s0 + L / 2) % L - L / 2
             if -YELLOW_BEFORE <= ds <= YELLOW_AFTER:
                 return s0
@@ -446,7 +641,7 @@ class Race:
 
     def yellow_zones(self):
         L = self.c.L
-        return [[round((s0 - YELLOW_BEFORE) % L, 1), round((s0 + YELLOW_AFTER) % L, 1)] for s0, _ in self.yellow]
+        return [[round((s0 - YELLOW_BEFORE) % L, 1), round((s0 + YELLOW_AFTER) % L, 1)] for s0, *_ in self.yellow]
 
     def state_for(self, r, near):
         c = self.c
@@ -467,7 +662,8 @@ class Race:
                   goggle_dirt_pct=round(r.dirt, 4), tear_offs_remaining=r.charges, stamina=round(r.stamina, 4),
                   stamina_max=r.stamina_max, damage=dict(bent_bars=round(r.bent, 3), radiator_leak=r.leak),
                   penalty_owed=r.penalty, in_pit=r.pit_state is not None, dnf=r.dnf, ecu_trim_mode=r.trim,
-                  tire_compound=r.compound, roost=round(r.roost, 3), surface_grip=round(r.grip_f, 3))
+                  tire_compound=r.compound, roost=round(r.roost, 3), surface_grip=round(r.grip_f, 3),
+                  crash_state=r.crash_state)
         ahead = c.ahead[int(r.s) % c.wn]
         if r.dirt > 0.05 or r.vis_range < 100:
             ahead = self._blurred(r, ahead)
@@ -521,8 +717,14 @@ class Race:
                             break
                         if o.pit_state is not None:
                             continue
-                        near.append(dict(name=o.name, ds=round(ds, 2), d=round(o.d, 2), speed=round(o.v, 2),
-                                         airborne=o.air, down=o.down > 0, _r=o))
+                        item = dict(name=o.name, ds=round(ds, 2), d=round(o.d, 2), speed=round(o.v, 2),
+                                    airborne=o.air, down=o.down > 0, _r=o)
+                        if o.down > 0:
+                            rds = (o.rs - r.s + L / 2) % L - L / 2
+                            item["bodies"] = [dict(kind="bike", ds=round(ds, 2), d=round(o.d, 2)),
+                                              dict(kind="rider", ds=round(rds, 2), d=round(o.rd, 2),
+                                                   state=o.crash_state)]
+                        near.append(item)
             near_of[id(r)] = near
         for r in self.riders:            # roost: the nearest rider just ahead on the gas, in line with us
             ro = 0.0
@@ -607,9 +809,7 @@ class Race:
                 self._coast(r, dt)
                 continue
             if r.down > 0:
-                r.down -= dt
-                if r.down <= 0:
-                    self._remount(r)
+                self._bodies_step(r, dt)
                 self._thermal(r, dt, amb, 0.0)
                 continue
             if not go:
@@ -642,6 +842,9 @@ class Race:
                     and r.finished is None and self.mode != "qual":
                 self._pit_enter(r)
         if self.yellow:
+            for y in self.yellow:           # a yellow stays out while its rider is still down
+                if len(y) > 2 and y[2].down > 0:
+                    y[0], y[1] = y[2].s, max(y[1], self.t + 2.0)
             self.yellow = [y for y in self.yellow if y[1] > self.t]
         if self.mode != "qual":
             self._contacts()
@@ -792,6 +995,8 @@ class Race:
 
     def _remount(self, r):
         c = self.c
+        r.crash_state = None
+        r.bike_air = False
         i = c.idx(r.s)
         if abs(c.sl[i]) > 0.12:     # marshals push the bike off a jump face to the next flattish ground
             for step in range(1, 160):
@@ -808,6 +1013,8 @@ class Race:
         r.gear, r.rpm, r.stalled, r.stall_t, r.thr = 1, IDLE, False, 0.0, r.c["throttle"]
         r.e_hist = 1.0 - r.c["clutch"]
         r.recover = 0.5
+        r.rs, r.rd, r.rz = r.s, r.d, r.z
+        r.susp_f = r.susp_r = 0.3
 
     def _coast(self, r, dt):
         """After the flag: roll off the gas and pull up, out of everyone's way."""
@@ -977,9 +1184,16 @@ class Race:
         face = slope > 0.15
         st = steer * (0.3 if face else 1.0)
         tgt = (-st * STEER_LEAN + lx * LEANX_LEAN) * LEAN_MAX * cs + r.noise
-        rate = LEAN_RATE * (0.85 + 0.3 * stiff) * (1 - 0.25 * r.fatigue) * dt
-        dl = (tgt - r.roll) * min(1.0, 8 * dt)
-        r.roll += rate if dl > rate else -rate if dl < -rate else dl
+        # lean has inertia: a damped second-order response with limited roll acceleration and roll rate
+        quick = (0.85 + 0.3 * stiff) * (1 - 0.25 * r.fatigue)
+        wn = 9.0 * quick
+        acc = wn * wn * (tgt - r.roll) - 2.0 * wn * r.roll_rate
+        amax = ROLL_ACC * quick
+        acc = amax if acc > amax else -amax if acc < -amax else acc
+        r.roll_rate += acc * dt
+        rmax = LEAN_RATE * quick
+        r.roll_rate = rmax if r.roll_rate > rmax else -rmax if r.roll_rate < -rmax else r.roll_rate
+        r.roll += r.roll_rate * dt
         kb = G * math.tan(r.roll) / max(v, 2.5) ** 2
         kpath = cs * kb + (1 - cs) * steer * DIRECT_STEER
         if rb > 0.3 and k and v < 12:           # rear brake pivots the rear round a tight turn
@@ -1090,12 +1304,38 @@ class Race:
         sdot = vh * math.cos(r.psi) / max(0.3, 1 - k * r.d)
         r.psi += (kpath * vh - k * sdot) * dt
         r.psi = clamp(r.psi, -1.2, 1.2)
-        # ---- suspension (0 = extended, 1 = bottomed)
+        # ---- suspension (0 = extended, 1 = bottomed): a spring-damper per end, driven by weight transfer and by the
+        # ground under each wheel accelerating up (into a face) or away (over a crest)
         soft = 1.25 - 0.5 * stiff
         tf = (0.28 + 0.35 * a_brk / G - 0.12 * a_drv / G) * soft
         tr_ = (0.30 + 0.28 * a_drv / G - 0.08 * a_brk / G) * soft
-        r.susp_f += (tf - r.susp_f) * min(1.0, 12 * dt)
-        r.susp_r += (tr_ - r.susp_r) * min(1.0, 12 * dt)
+        hb = 0.74
+        vgf = (c.height(r.s + hb + 0.25) - c.height(r.s + hb - 0.25)) * 2.0 * v
+        vgr = (c.height(r.s - hb + 0.25) - c.height(r.s - hb - 0.25)) * 2.0 * v
+        agf = (vgf - r.vgf) / dt if r.vgf is not None else 0.0
+        agr = (vgr - r.vgr) / dt if r.vgr is not None else 0.0
+        r.vgf, r.vgr = vgf, vgr
+        r.agf += (agf - r.agf) * min(1.0, 25 * dt)      # a little filtering of the 0.25 m terrain steps
+        r.agr += (agr - r.agr) * min(1.0, 25 * dt)
+        wsu = 2 * math.pi * SUSP_HZ * (0.8 + 0.5 * stiff)
+        csu = 2 * SUSP_ZETA * wsu
+        kin = 0.45 / SUSP_TRAVEL
+        if c.whoop[i]:
+            kin *= 1.4
+        for end, tgt_x, ag in (("f", tf, r.agf), ("r", tr_, r.agr)):
+            x = r.susp_f if end == "f" else r.susp_r
+            xv = r.susp_fv if end == "f" else r.susp_rv
+            xa = wsu * wsu * (tgt_x - x) - csu * xv + kin * ag
+            xv += xa * dt
+            x += xv * dt
+            if x < 0.0:
+                x, xv = 0.0, max(0.0, xv)
+            elif x > 1.0:
+                x, xv = 1.0, min(0.0, xv)
+            if end == "f":
+                r.susp_f, r.susp_fv = x, xv
+            else:
+                r.susp_r, r.susp_rv = x, xv
         # ---- wear accumulators
         if self.wear_on:
             inten = (1.0 + 1.5 * lat + 0.4 * a_drv / G) if k else 0.15 + 0.3 * a_drv / G
@@ -1139,7 +1379,15 @@ class Race:
             self._takeoff(r, vh, vz, gamma, z_ball, ly)
         else:
             r.z = zt
-            r.pitch = c.gam[int(r.s * 4.0) % c.n] + (0.12 if r.wheelie else 0.0)
+            # chassis pitch from where the two wheels are, the suspension and a wheelie that comes up and down
+            geo = math.atan2(c.height(r.s + 0.74) - c.height(r.s - 0.74), 1.48)
+            chassis = (r.susp_r - r.susp_f) * SUSP_TRAVEL / 1.48
+            wt = 0.22 if r.wheelie else 0.0
+            r.wpitch_v += (60.0 * (wt - r.wpitch) - 10.0 * r.wpitch_v) * dt
+            r.wpitch += r.wpitch_v * dt
+            if r.wpitch < 0:
+                r.wpitch, r.wpitch_v = 0.0, 0.0
+            r.pitch = geo + chassis + r.wpitch
             r.pitch_rate = 0.0
         self._edges(r)
 
@@ -1209,6 +1457,8 @@ class Race:
         cap = 6.5 + 4.0 * stiff
         uphill = gl > 0.08
         r.susp_f = r.susp_r = min(1.0, impact / cap)
+        r.susp_fv = r.susp_rv = min(6.0, impact * 0.6)
+        r.vgf = r.vgr = None
         bottomed = impact > cap
         whip, roll = abs(r.whip), abs(r.roll)
         r.whip = r.whip_rate = r.roll_rate = 0.0
@@ -1259,32 +1509,121 @@ class Race:
                 r.vx = max(0.0, r.vx - 0.1)
 
     def _contacts(self):
+        """Riders are bodies: ~1.9 m x 0.8 m on the track plane. Riding bikes bump and push; hitting a fallen bike or
+        rider (or one walking back) brings you down too, and knocks the obstacle along."""
         L = self.c.L
-        rs = [r for r in self.riders if r.down <= 0 and r.finished is None and not r.dnf and r.pit_state is None]
-        rs.sort(key=lambda r: r.s)
-        n = len(rs)
+        live = [r for r in self.riders if r.finished is None and not r.dnf and r.pit_state is None]
+        riding = [r for r in live if r.down <= 0]
+        riding.sort(key=lambda r: r.s)
+        n = len(riding)
         for a in range(n):
-            A = rs[a]
+            A = riding[a]
             for m in range(1, n):
-                B = rs[(a + m) % n]
+                B = riding[(a + m) % n]
                 ds = B.s - A.s
                 if ds < 0:
                     ds += L
-                if ds > 1.9:
+                if ds > 2.0:
                     break
-                if A.air != B.air or abs(A.d - B.d) >= 0.85 or B.down > 0 or A.down > 0:
+                if A.down > 0 or B.down > 0:
                     continue
-                rel = A.v - B.v
-                if A.v < 2.5 and B.v < 2.5:      # a restart pile: bikes pick their way through each other
+                dd = B.d - A.d
+                if A.air != B.air:      # one over the other: only if the one in the air is coming down on it
+                    lo, hi = (A, B) if not A.air else (B, A)
+                    if hi.z - lo.z > 1.3 or abs(dd) > 0.7 or ds > 1.4:
+                        continue
+                    self.crash(hi, "LANDED ON %s" % lo.name)
+                    self.crash(lo, "LANDED ON BY %s" % hi.name)
                     continue
-                if rel > 6.5:
-                    self.crash(A, "TOOK OUT %s" % B.name)
-                    self.crash(B, "TAKEN OUT BY %s" % A.name)
-                    if rel > 8.0:
-                        self.penalize(A, 10.0, "took out %s" % B.name)
-                elif rel > 0:
-                    A.v = B.v - 0.5 if B.v > 0.5 else 0.0
-                    A.d += 0.03 if A.d >= B.d else -0.03       # a 1.5 m/s nudge while overlapping
+                q = (ds / 1.9) ** 2 + (dd / 0.8) ** 2
+                if q >= 1.0:
+                    continue
+                if A.air:               # both in the air, tangled
+                    if abs(dd) < 0.6 and abs(A.z - B.z) < 1.0:
+                        self.crash(A, "MID-AIR WITH %s" % B.name)
+                        self.crash(B, "MID-AIR WITH %s" % A.name)
+                    continue
+                side = abs(dd) / 0.8 > ds / 1.9          # alongside rather than behind
+                if not side:
+                    rel = A.v - B.v
+                    if A.v < 2.5 and B.v < 2.5:          # picking through a restart pile
+                        continue
+                    if rel > 6.5:
+                        self.crash(A, "TOOK OUT %s" % B.name)
+                        self.crash(B, "TAKEN OUT BY %s" % A.name)
+                        if rel > 8.0:
+                            self.penalize(A, 10.0, "took out %s" % B.name)
+                    elif rel > 0:
+                        # momentum exchange (equal masses, a soft hit): the one behind slows, the one ahead is shoved
+                        e = 0.25
+                        va, vb = A.v, B.v
+                        A.v = max(0.0, (va + vb - e * rel) / 2)
+                        B.v = (va + vb + e * rel) / 2
+                        B.slide += 0.06 * rel
+                        A.d += -0.04 if dd > 0 else 0.04
+                        if B.slide > SLIDE_CRASH:
+                            self.crash(B, "PUNTED BY %s" % A.name)
+                else:
+                    # side by side: lateral closing speed from the headings, plus being leaned into each other
+                    lat = (A.v * math.sin(A.psi) - B.v * math.sin(B.psi)) * (1 if dd > 0 else -1)
+                    lean_in = max(0.0, (A.roll if dd > 0 else -A.roll)) + max(0.0, (-B.roll if dd > 0 else B.roll))
+                    push = 0.03 + 0.04 * max(0.0, lat)
+                    A.d -= push if dd > 0 else -push
+                    B.d += push if dd > 0 else -push
+                    hit = max(0.0, lat) + 2.0 * lean_in
+                    if hit > 0.8:
+                        A.slide += 0.12 * hit
+                        B.slide += 0.12 * hit
+                        A.psi -= 0.05 * (1 if dd > 0 else -1)
+                        B.psi += 0.05 * (1 if dd > 0 else -1)
+                    if hit > 3.0 and min(A.v, B.v) > 6:
+                        loser, other = (A, B) if A.rng.random() < 0.5 else (B, A)
+                        self.crash(loser, "TANGLED WITH %s" % other.name)
+                        if hit > 4.5:
+                            self.crash(other, "TANGLED WITH %s" % loser.name)
+                    else:
+                        for X, Y in ((A, B), (B, A)):
+                            if X.slide > SLIDE_CRASH and X.down <= 0:
+                                self.crash(X, "BUMPED BY %s" % Y.name)
+        # fallen bikes and riders (and riders walking back) are obstacles
+        downed = [r for r in live if r.down > 0]
+        if not downed:
+            return
+        for A in riding:
+            if A.down > 0 or A.air and A.z - self.c.height(A.s) > 0.8:
+                continue
+            for D in downed:
+                if D is A:
+                    continue
+                for what, s0, d0, ln, wd in (("bike", D.s, D.d, 1.0, 0.55), ("rider", D.rs, D.rd, 0.55, 0.55)):
+                    if what == "rider" and D.crash_state in ("remounting",):
+                        continue
+                    ds = (s0 - A.s + L / 2) % L - L / 2
+                    if ds < -0.4 or ds > 1.5:
+                        continue
+                    dd = d0 - A.d
+                    if (ds / (ln + 0.6)) ** 2 + (dd / wd) ** 2 >= 1.0:
+                        continue
+                    if A.v > 5.0:
+                        who = "the fallen bike of %s" % D.name if what == "bike" else D.name
+                        self.crash(A, ("HIT %s" if what == "bike" else "RAN OVER %s") % who)
+                        kick = min(6.0, A.v * 0.4)
+                        if what == "bike":
+                            D.bvs += kick
+                            D.byaw_rate += D.rng.uniform(-2, 2)
+                        else:
+                            if D.crash_state in ("walking", "lying", "lifting"):
+                                D.crash_state, D.state_t = "tumbling", 0.0
+                                D.lie_t = 0.8 + D.rng.random()
+                            D.rvs += kick
+                            D.rvz += 1.0
+                            D.rroll_rate += D.rng.uniform(-4, 4)
+                            self.event("hit", A, "%s hits %s on the ground" % (A.name, D.name), victim=D.name,
+                                       s=round(A.s, 1))
+                    else:           # walking pace: pick a way round
+                        A.v = min(A.v, 1.0)
+                        A.d += -0.05 if dd > 0 else 0.05
+                    break
 
     # ---------------------------------------------------------------- wear (10 Hz)
     def wear_tick(self):
@@ -1296,7 +1635,7 @@ class Race:
                 continue
             row = int(r.s) % wn
             passed = (row - r.w_row) % wn
-            if 0 < passed <= 6 and not r.air:
+            if 0 < passed <= 6 and not r.air and START_PAD <= row < wn - 2:
                 ir = r.w_rut / r.w_n * RUT_PASS
                 ib = r.w_bump / r.w_n * BUMP_PASS
                 b = c.wbin(r.d, c.hw[int(r.s * 4.0) % c.n])
@@ -1316,11 +1655,16 @@ class Race:
             fl = (1 if r.air else 0) | (2 if r.down > 0 else 0) | (4 if r.finished is not None else 0) \
                 | (8 if r.pit_state is not None else 0) | (16 if r.steaming else 0) | (32 if r.dnf else 0)
             cc = r.c
-            vals = (r.s * 10, r.d * 100, r.z * 100, r.pitch * 1000, r.roll * 1000, (r.psi + r.whip) * 1000,
+            vals = (r.s * 10, r.d * 100, r.z * 100, _wrap(r.pitch) * 1000, _wrap(r.roll) * 1000, _wrap(r.psi + r.whip) * 1000,
                     r.susp_f * 1000, (0.0 if r.stalled else r.rpm) * 0.1, r.tire * 1000, r.v * 100, fl, r.lap,
                     cc["throttle"] * 1000, max(cc["front_brake"], cc["rear_brake"]) * 1000, cc["steer"] * 1000,
                     r.susp_r * 1000, r.gear, max(0.0, r.down) * 100,
                     r.coolant * 10, r.mud * 10, r.stamina * 1000, r.dirt * 1000, r.clog * 1000, self.wx.rain * 1000)
+            if r.down > 0:
+                vals += (r.rs * 10, r.rd * 100, r.rz * 100, CRASH_STATES.get(r.crash_state, 0),
+                         _wrap(r.rpitch) * 1000, _wrap(r.rroll) * 1000, _wrap(r.ryaw) * 1000)
+            else:
+                vals += (r.s * 10, r.d * 100, r.z * 100, 0, r.pitch * 1000, r.roll * 1000, (r.psi + r.whip) * 1000)
             for x in vals:
                 x = int(round(x))
                 out.append(32767 if x > 32767 else -32768 if x < -32768 else x)
