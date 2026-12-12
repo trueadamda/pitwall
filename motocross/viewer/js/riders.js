@@ -1,4 +1,4 @@
-﻿// Bikes and riders. Uses viewer/bike/bikeModel.js (SPEC Â§4) when it exists; otherwise a procedural fallback kit
+// Bikes and riders. Uses viewer/bike/bikeModel.js (SPEC §4) when it exists; otherwise a procedural fallback kit
 // with the same interface: make({color, number, name}) -> { root, wheelFront, wheelRear, fork, setSuspension(f, r),
 // setLean(x, y), setAirborne(b), setDown(b), lod } (+X forward, +Y up, ground contact at y = 0, wheelbase 1.48 m).
 import * as THREE from "three";
@@ -61,7 +61,7 @@ function fallbackKit() {
   const DARK = 0x1a1b1f, ALU = 0xb9c0c9, GOLD = 0xd6a23e, BLACK = 0x0d0d0f, WHITE = 0xf1f1f1;
 
   // --- static templates (positions only); colours baked per rider
-  const HEAD = V(0.43, 1.0), RAKE = Math.atan2(0.32, 0.63);           // steering head and rake (27Â°)
+  const HEAD = V(0.43, 1.0), RAKE = Math.atan2(0.32, 0.63);           // steering head and rake (27°)
   const chassisPaint = [
     [rbox(0.52, 0.2, 0.3, 0.14, 0.97, 0, -0.1), "team"],                            // tank
     [rbox(0.34, 0.36, 0.08, 0.33, 0.86, 0.17, -0.55), "team"], [rbox(0.34, 0.36, 0.08, 0.33, 0.86, -0.17, -0.55), "team"],   // shrouds

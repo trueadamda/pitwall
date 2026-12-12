@@ -1,4 +1,4 @@
-﻿// The outdoor national: sky, sun, terrain, the dirt track (with ruts and braking bumps from the wear snapshots),
+// The outdoor national: sky, sun, terrain, the dirt track (with ruts and braking bumps from the wear snapshots),
 // the start funnel and its 40-wide gate, tuff blocks, fencing with banners, spectators, trees, the pits and a big screen.
 import * as THREE from "three";
 import { Sky } from "three/addons/objects/Sky.js";
@@ -54,7 +54,7 @@ const BANNERS = [["PITWALL", "#ff2d55", "#0c1018"], ["MX NATIONAL", "#ffffff", "
   ["HOLESHOT", "#ffffff", "#0c1018"], ["DIRT LAB", "#111", "#2bd96b"], ["RUTLINE OIL", "#ffd23f", "#111"], ["PITWALL", "#ffffff", "#ff2d55"]];
 
 // ------------------------------------------------------------------ the world
-export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0 }) {
+export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0, pitLane = null }) {
   const { T, L, NS, STEP } = TG;
   const B = TG.bounds, MID = B.mid;
   const out = {};
@@ -67,20 +67,25 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0 }) {
   su.sunPosition.value.copy(sunDir);
   scene.add(sky);
   const clouds = new THREE.Mesh(new THREE.SphereGeometry(6000, 48, 24), new THREE.ShaderMaterial({
-    uniforms: { time: { value: 0 }, sunDir: { value: sunDir.clone() } },
+    uniforms: { time: { value: 0 }, sunDir: { value: sunDir.clone() }, uCover: { value: 0 }, uDark: { value: 0 } },
     vertexShader: "varying vec3 vDir; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vDir = w.xyz - cameraPosition; gl_Position = projectionMatrix * viewMatrix * w; }",
-    fragmentShader: `uniform float time; uniform vec3 sunDir; varying vec3 vDir;
+    fragmentShader: `uniform float time; uniform vec3 sunDir; uniform float uCover; uniform float uDark; varying vec3 vDir;
       float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
         return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
       float fb(vec2 p){ float a = 0.5, s = 0.0; for (int i = 0; i < 5; i++) { s += a * vn(p); p = p * 2.03 + 7.1; a *= 0.5; } return s; }
       void main(){
-        vec3 d = normalize(vDir); if (d.y < 0.01) discard;
-        vec2 p = d.xz / (d.y + 0.08) * 1.3 + vec2(time * 0.004, time * 0.0015);
-        float n = fb(p), cov = smoothstep(0.52, 0.78, n); if (cov < 0.01) discard;
+        vec3 d = normalize(vDir); if (d.y < -0.02) discard;
+        vec2 p = d.xz / (max(d.y, 0.0) + 0.08) * 1.3 + vec2(time * 0.004, time * 0.0015);
+        float n = fb(p), cov = smoothstep(0.52 - 0.42 * uCover, 0.78 - 0.3 * uCover, n);
+        // overcast (rain): a grey deck that reaches down to the horizon
+        float deck = uCover * uCover * smoothstep(-0.02, 0.06, d.y);
+        float a = max(cov * smoothstep(0.01, 0.16, d.y) * (0.92 + 0.08 * uCover), deck);
+        if (a < 0.01) discard;
         float n2 = fb(p + sunDir.xz * 0.15), lit = clamp(1.0 - (n2 - n) * 4.0, 0.45, 1.15);
         vec3 col = mix(vec3(0.58, 0.63, 0.72), vec3(1.0, 0.98, 0.94), lit);
-        gl_FragColor = vec4(col, cov * smoothstep(0.01, 0.16, d.y) * 0.92);
+        col = mix(col, vec3(0.36, 0.39, 0.43) * (0.8 + 0.3 * n), uDark);
+        gl_FragColor = vec4(col, a);
       }`,
     transparent: true, depthWrite: false, side: THREE.BackSide, fog: false,
   }));
@@ -100,7 +105,10 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0 }) {
   const hemi = new THREE.HemisphereLight(0xbfd6ff, 0x4a5a2e, 0.55); scene.add(hemi);
   const sun = new THREE.DirectionalLight(0xfff0dc, 5.2);
   sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
-  Object.assign(sun.shadow.camera, { left: -55, right: 55, top: 55, bottom: -55, near: 1, far: 700 });
+  // tight box around the followed rider (aimSun)
+  Object.assign(sun.shadow.camera, { left: -42, right: 42, top: 42, bottom: -42, near: 150, far: 450 });
+  // shadow-only proxies (coarse track, far-LOD bikes): hidden, shown by the app only while the shadow map renders
+  out.shadowOnly = [];
   sun.shadow.bias = -0.0003; sun.shadow.normalBias = 0.04;
   scene.add(sun, sun.target);
   out.sun = sun; out.sunDir = sunDir;
@@ -133,6 +141,10 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0 }) {
 
   // flat areas for the pits and the big screen (filled in before the terrain heights are computed)
   const flats = [];
+  // v3 mechanics area (pit lane): a strip beside the start straight; props along that side keep clear of it
+  const PL = pitLane && pitLane.exit > pitLane.entry ? { ...pitLane, sg: pitLane.side === "left" ? 1 : -1, off: pitLane.offset ?? 6, w: 5 } : null;
+  const pitExtra = (s, sg) => (PL && sg === PL.sg && s > PL.entry - 8 && s < PL.exit + 8 ? PL.off + PL.w / 2 + 1.5 : 0);   // extra metres to push props out
+  out.pitLane = PL;
   const farZ = TG.base.reduce((a, b) => a + b, 0) / NS;
 
   // ---------------------------------------------------------------- where the pits, grandstand and screen go
@@ -217,10 +229,11 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0 }) {
     });
     const grassN = normalTex(renderer, 256, (u, v) => tnoise(u, v, 32) * 0.6 + tnoise(u, v, 64) * 0.4, 3);
     const mat = new THREE.MeshStandardMaterial({ map: grassTex, normalMap: grassN, normalScale: new THREE.Vector2(0.6, 0.6), vertexColors: true, roughness: 0.96, metalness: 0 });
-    const terrain = new THREE.Mesh(geo, mat); terrain.receiveShadow = true;
+    const terrain = new THREE.Mesh(geo, mat); terrain.receiveShadow = true; out.terrainMat = mat;
     scene.add(terrain);
     // the land beyond: a big ring at the terrain's edge height, fading into the haze
     const far = new THREE.Mesh(new THREE.RingGeometry(Math.hypot(nx, nz) * RES * 0.45, 7000, 64, 1), new THREE.MeshStandardMaterial({ color: 0x3e5626, roughness: 1 }));
+    out.farMat = far.material;
     far.rotation.x = -Math.PI / 2; far.position.set(MID.x, farZ - 1.2, MID.z); far.receiveShadow = false; scene.add(far);
     // skirt so the ring meets the terrain rim
     const rim = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat); rim.visible = false;
@@ -234,6 +247,7 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0 }) {
   const nc = cols.length;
   const tPos = new Float32Array(NS * nc * 3), tCol = new Float32Array(NS * nc * 3), tUv = new Float32Array(NS * nc * 2);
   const baseY = new Float32Array(NS * nc), baseC = new Float32Array(NS * nc * 3), wearRow = new Int32Array(NS * nc), wearBin = new Float32Array(NS * nc);
+  const tWet = new Float32Array(NS * nc);   // surface moisture per vertex (v3 wear grid), 0 = as before
   {
     const c = new THREE.Color();
     for (let i = 0; i < NS; i++) {
@@ -268,6 +282,7 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0 }) {
   tGeo.setAttribute("position", new THREE.BufferAttribute(tPos, 3));
   tGeo.setAttribute("color", new THREE.BufferAttribute(tCol, 3));
   tGeo.setAttribute("uv", new THREE.BufferAttribute(tUv, 2));
+  tGeo.setAttribute("aWet", new THREE.BufferAttribute(tWet, 1));
   tGeo.setIndex(new THREE.BufferAttribute(tIdx, 1));
   tGeo.computeVertexNormals();
   const dirtTex = canvasTex(renderer, 512, 512, (g, w, h) => {
@@ -278,16 +293,51 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0 }) {
   });
   const dirtN = normalTex(renderer, 256, (u, v) => tnoise(u, v, 16) * 0.5 + tnoise(u, v, 48) * 0.35 + tnoise(u, v, 96) * 0.15, 5);
   const trackMat = new THREE.MeshStandardMaterial({ map: dirtTex, normalMap: dirtN, normalScale: new THREE.Vector2(0.9, 0.9), vertexColors: true, roughness: 0.93, metalness: 0 });
-  const trackMesh = new THREE.Mesh(tGeo, trackMat); trackMesh.receiveShadow = true; trackMesh.castShadow = true;
+  // wet dirt: darker and glossier with moisture; heat: the dry line bakes lighter ("blue-groove")
+  const wetU = { uHeat: { value: 0 }, uRainGloss: { value: 0 } };
+  trackMat.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, wetU);
+    sh.vertexShader = "attribute float aWet; varying float vWet;\n" + sh.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\n vWet = aWet;");
+    sh.fragmentShader = "uniform float uHeat; uniform float uRainGloss; varying float vWet;\n" + sh.fragmentShader
+      .replace("#include <color_fragment>", `#include <color_fragment>
+        { float w = clamp(vWet, 0.0, 1.0);
+          diffuseColor.rgb *= mix(vec3(1.0), vec3(0.6, 0.47, 0.36), smoothstep(0.1, 0.95, w));   // wet dirt: darker, browner
+          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.9, 0.94, 1.0), smoothstep(0.8, 1.0, w));   // standing water
+          diffuseColor.rgb *= 1.0 + uHeat * 0.14 * (1.0 - smoothstep(0.04, 0.2, w)); }`)
+      .replace("#include <roughnessmap_fragment>", `#include <roughnessmap_fragment>
+        roughnessFactor = mix(roughnessFactor, 0.55, smoothstep(0.35, 1.0, clamp(vWet, 0.0, 1.0)) * (0.75 + 0.25 * uRainGloss));`)
+      .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
+        normal = normalize(mix(normal, vNormal, 0.6 * smoothstep(0.4, 1.0, clamp(vWet, 0.0, 1.0))));   // mud fills the texture`);
+  };
+  trackMat.customProgramCacheKey = () => "mx-track-wet";
+  // the full-detail track only receives shadows; a coarse shadow-only proxy casts them
+  const trackMesh = new THREE.Mesh(tGeo, trackMat); trackMesh.receiveShadow = true; trackMesh.castShadow = false;
   scene.add(trackMesh);
   out.trackMesh = trackMesh;
+  {
+    const STR = 2, pc = [-1, -0.5, 0, 0.5, 1], rows = Math.ceil(NS / STR), pos = new Float32Array(rows * pc.length * 3), idx = [];
+    for (let r = 0; r < rows; r++) {
+      const i = Math.min(NS - 1, r * STR), z = T.z[i], hw = T.width[i] / 2, k = T.kappa[i], h = T.heading[i], nxv = -Math.sin(h), nyv = Math.cos(h);
+      pc.forEach((u, j) => { const d = u * hw, o = (r * pc.length + j) * 3; pos[o] = T.x[i] + nxv * d; pos[o + 1] = z + TG.bermLift(k, hw, d) - 0.2; pos[o + 2] = -(T.y[i] + nyv * d); });
+    }
+    for (let r = 0; r < rows; r++) { const a = r * pc.length, b = ((r + 1) % rows) * pc.length; for (let j = 0; j < pc.length - 1; j++) idx.push(a + j, b + j, a + j + 1, a + j + 1, b + j, b + j + 1); }
+    const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(pos, 3)); g.setIndex(idx);
+    const proxy = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })); proxy.castShadow = true; proxy.receiveShadow = false;
+    proxy.visible = false; proxy.matrixAutoUpdate = false; scene.add(proxy); out.trackShadowProxy = proxy; out.shadowOnly.push(proxy);
+  }
   // wear: rut grid and bump grid (Uint8, rows x bins); depth = v / 255 * 0.38 m, bumps = v / 255
   const wearState = { rut: new Float32Array(ROWS * NB), bump: new Float32Array(ROWS * NB) };
   out.wearState = wearState;
+  wearState.moist = new Float32Array(ROWS * NB);
   out.applyWear = function (snap, keepRut = 1, keepBump = 1) {
-    const R = wearState.rut, Bm = wearState.bump;
+    const R = wearState.rut, Bm = wearState.bump, Mo = wearState.moist;
     if (!snap) { R.fill(0); Bm.fill(0); }
     else for (let c = 0; c < R.length; c++) { R[c] = snap.rut[c] / 255 * 0.38 * keepRut; Bm[c] = snap.bump[c] / 255 * keepBump; }
+    const hasM = !!(snap && snap.moisture);
+    let mSum = 0;
+    if (hasM) for (let c = 0; c < Mo.length; c++) { Mo[c] = snap.moisture[c] / 255; mSum += Mo[c]; } else Mo.fill(0);
+    const mMean = hasM ? mSum / Mo.length : 0;
+    wearState.moistMean = mMean;
     const lerpW = (G, row, b) => { const b0 = Math.floor(b), b1 = Math.min(NB - 1, b0 + 1), u = b - b0; return G[row * NB + b0] * (1 - u) + G[row * NB + b1] * u; };
     for (let v = 0; v < NS * nc; v++) {
       const row = wearRow[v], o = v * 3;
@@ -300,7 +350,12 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0 }) {
       const dark = 1 - Math.min(0.5, rut / 0.38 * 0.55) - bump * 0.1 * (0.5 - 0.5 * phase);
       const churn = 1 - bump * 0.06;
       tCol[o] = baseC[o] * dark * churn; tCol[o + 1] = baseC[o + 1] * dark * churn; tCol[o + 2] = baseC[o + 2] * dark * churn * 0.97;
+      // standing water collects in the ruts
+      tWet[v] = hasM ? Math.min(1, lerpW(Mo, row, b) * (1 - fr) + lerpW(Mo, row2, b) * fr + rut * 0.8) : 0;
     }
+    if (hasM) { for (let v = 0; v < NS * nc; v++) if (wearRow[v] < 0) tWet[v] = mMean * 0.85; }
+    else tWet.fill(0);
+    tGeo.attributes.aWet.needsUpdate = true;
     tGeo.attributes.position.needsUpdate = true; tGeo.attributes.color.needsUpdate = true;
     tGeo.computeVertexNormals();
   };
@@ -339,7 +394,7 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0 }) {
     for (const sg of [-1, 1]) {
       let s = 0, panelStart = null, panel = 0, n0 = -1;
       for (s = 0; s < L; s += 2) {
-        const hw = TG.hwAt(s), d = sg * (hw + OFF + (TG.kAt(s) && Math.sign(TG.kAt(s)) === -sg ? 0 : 0));
+        const hw = TG.hwAt(s), d = sg * (hw + OFF + pitExtra(s, sg));
         const p = TG.worldAt(s, d); const ea = edgeAt(p.x, p.z);
         const ok = ea.e > OFF - 1.6 && (s > 4 && s < L - 4);
         if (!ok) { panelStart = null; continue; }
@@ -352,7 +407,7 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0 }) {
         if (n0 >= 0) idx.push(n0, base, n0 + 1, n0 + 1, base, base + 1);
         n0 = base;
         if (u0 >= 0.75) { // close the panel at its end
-          const s2 = s + 2, p2 = TG.worldAt(s2, sg * (TG.hwAt(s2) + OFF)), y2 = heightAt(p2.x, p2.z), b2 = pos.length / 3;
+          const s2 = s + 2, p2 = TG.worldAt(s2, sg * (TG.hwAt(s2) + OFF + pitExtra(s2, sg))), y2 = heightAt(p2.x, p2.z), b2 = pos.length / 3;
           pos.push(p2.x, y2 + 0.15, p2.z, p2.x, y2 + 0.15 + HGT, p2.z); uvs.push(sg < 0 ? 0 : 1, v0 + 0.004, sg < 0 ? 0 : 1, v1 - 0.004);
           idx.push(n0, b2, n0 + 1, n0 + 1, b2, b2 + 1); panelStart = null;
         }
@@ -374,7 +429,7 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0 }) {
       ...T.sections.filter((s) => /double|step|whoop|triple/i.test(s.label)).map((s) => [s.start, s.end, 0.5])];
     for (const [a, b, dens] of zones) for (let s = a; s < b; s += 0.75) for (const sg of [-1, 1]) for (let row = 0; row < 4; row++) {
       if (rnd() > dens * (1 - row * 0.15)) continue;
-      const hw = TG.hwAt(s), d = sg * (hw + 8.2 + row * 0.95 + rnd() * 0.4), p = TG.worldAt(s + rnd() * 0.5, d);
+      const hw = TG.hwAt(s), d = sg * (hw + 8.2 + pitExtra(s, sg) + row * 0.95 + rnd() * 0.4), p = TG.worldAt(s + rnd() * 0.5, d);
       const ea = edgeAt(p.x, p.z);
       if (ea.e < 7.5) continue;
       let inFlat = false; for (const f of flats) if (Math.hypot(p.x - f.x, p.z - f.z) < f.r + 4) inFlat = true;
@@ -528,7 +583,7 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0 }) {
     for (let s = 6, k = 0; s < L; s += 36, k++) {
       const kk = TG.kAt(s + 18), side = kk ? -Math.sign(kk) : (k % 2 ? 1 : -1), hw = TG.hwAt(s);
       for (const sg of [side, -side]) {
-        const p = TG.worldAt(s, sg * (hw + 10.5)), ea = edgeAt(p.x, p.z);
+        const p = TG.worldAt(s, sg * (hw + 10.5 + pitExtra(s, sg))), ea = edgeAt(p.x, p.z);
         if (ea.e < 8) continue;
         const gy = heightAt(p.x, p.z), top = Math.max(gy, TG.zAt(s)) + 4.2 + (k % 3) * 1.4;
         spots.push({ s, side: sg, pos: new THREE.Vector3(p.x, top + 1.6, p.z), ground: gy, top });
@@ -547,6 +602,71 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0 }) {
     legs.castShadow = decks.castShadow = true; scene.add(legs, decks);
     out.tvSpots = spots;
   }
+
+
+  // ---------------------------------------------------------------- v3: the mechanics area (pit lane) beside the start straight
+  if (PL) {
+    const { entry, box, exit, sg, off, w } = PL, RAMP = Math.min(14, (exit - entry) / 3);
+    // lane centre offset beyond the track edge: merges from the edge at the entry, back at the exit
+    const offAt = (s) => off * smooth(entry, entry + RAMP, s) * (1 - smooth(exit - RAMP, exit, s));
+    const pos = [], col = [], idx = [];
+    const cConc = new THREE.Color(0.55, 0.54, 0.5), cLine = new THREE.Color(0.95, 0.95, 0.92), cSkirt = new THREE.Color(0.32, 0.3, 0.27);
+    const ds = 1, nS = Math.ceil((exit - entry) / ds);
+    for (let k = 0; k <= nS; k++) {
+      const s = entry + k * ds, hw = TG.hwAt(s), c = hw + offAt(s), y = TG.zAt(s) + 0.02;
+      const dIn = sg * Math.max(hw + 0.2, c - w / 2), dOut = sg * (c + w / 2);
+      const pIn = TG.worldAt(s, dIn), pOut = TG.worldAt(s, dOut);
+      const gIn = Math.min(y - 0.1, heightAt(pIn.x, pIn.z) - 0.2), gOut = Math.min(y - 0.1, heightAt(pOut.x, pOut.z) - 0.2);
+      const line = (s - entry) % 6 < 3 && (Math.abs(s - entry) < 3 || Math.abs(s - exit) < 3) ? cLine : cConc;   // painted speed-limit lines
+      pos.push(pIn.x, gIn, pIn.z, pIn.x, y, pIn.z, pOut.x, y, pOut.z, pOut.x, gOut, pOut.z);
+      for (const cc of [cSkirt, line, line, cSkirt]) col.push(cc.r, cc.g, cc.b);
+      if (k) { const a = (k - 1) * 4, b = k * 4; for (let j = 0; j < 3; j++) idx.push(a + j, b + j, a + j + 1, a + j + 1, b + j, b + j + 1); }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3)); g.setIndex(idx); g.computeVertexNormals();
+    const lane = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, side: THREE.DoubleSide }));
+    lane.receiveShadow = true; scene.add(lane);
+    // the box: pop-up tent, a work stand, tyre stack and a sign board, on the far side of the lane
+    const h = TG.headingAt(box), grp = new THREE.Group(), y0 = TG.zAt(box) + 0.02;
+    grp.position.copy(TG.worldAt(box, sg * (TG.hwAt(box) + off + w / 2 + 2.2), y0)); grp.rotation.y = h; scene.add(grp);
+    const tentM = new THREE.MeshStandardMaterial({ color: 0xff2d55, roughness: 0.6 }), steelM = new THREE.MeshStandardMaterial({ color: 0xcfd4dc, metalness: 0.5, roughness: 0.4 });
+    const canopy = new THREE.Mesh(mergeGeometries([new THREE.ConeGeometry(3.1, 1.0, 4, 1).rotateY(Math.PI / 4).translate(0, 3.2, 0), new THREE.BoxGeometry(4.4, 0.32, 4.4).translate(0, 2.6, 0)]), tentM);
+    const legs = new THREE.Mesh(mergeGeometries([[-2.1, -2.1], [2.1, -2.1], [-2.1, 2.1], [2.1, 2.1]].map(([x, z]) => new THREE.CylinderGeometry(0.05, 0.05, 2.6, 5).translate(x, 1.3, z))), steelM);
+    const bench = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.9, 0.7).translate(0, 0.45, -sg * 1.4), new THREE.MeshStandardMaterial({ color: 0x1b2130, roughness: 0.6 }));
+    const tyres = new THREE.Mesh(mergeGeometries([0, 1, 2, 3].map((k) => new THREE.TorusGeometry(0.33, 0.12, 6, 14).rotateX(Math.PI / 2).translate(1.6, 0.12 + k * 0.24, -sg * 0.2))), new THREE.MeshStandardMaterial({ color: 0x151515, roughness: 0.9 }));
+    const signTex = canvasTex(renderer, 512, 128, (c, W, Hh) => { c.fillStyle = "#0c1018"; c.fillRect(0, 0, W, Hh); c.fillStyle = "#ff2d55"; c.fillRect(0, Hh - 14, W, 14); c.fillStyle = "#fff"; c.font = "italic 900 54px 'Titillium Web', Arial, sans-serif"; c.textAlign = "center"; c.textBaseline = "middle"; c.fillText("MECHANICS AREA", W / 2, 56); }, { repeat: false });
+    const sign = new THREE.Mesh(new THREE.BoxGeometry(4.2, 1.05, 0.08), [steelM, steelM, steelM, steelM, new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.6 }), new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.6 })]);
+    sign.position.set(-2.6, 1.6, 0); sign.rotation.y = sg > 0 ? Math.PI / 2 : -Math.PI / 2;
+    for (const o of [canopy, legs, bench, tyres, sign]) { o.castShadow = true; o.receiveShadow = true; grp.add(o); }
+    // painted box on the lane
+    const boxMark = new THREE.Mesh(new THREE.PlaneGeometry(6, w - 0.6), new THREE.MeshStandardMaterial({ color: 0xffd23f, roughness: 0.8, transparent: true, opacity: 0.55, polygonOffset: true, polygonOffsetFactor: -2 }));
+    boxMark.position.copy(TG.worldAt(box, sg * (TG.hwAt(box) + off), y0 + 0.01));
+    boxMark.quaternion.setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0)).premultiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), h));
+    boxMark.receiveShadow = true; scene.add(boxMark);
+    PL.offAt = offAt;
+  }
+
+  // ---------------------------------------------------------------- v3 weather look: overcast 0..1 (rain), heat 0..1
+  const base = { turb: su.turbidity.value, ray: su.rayleigh.value, mie: su.mieCoefficient.value, sunI: sun.intensity, sunC: sun.color.clone(), hemiI: hemi.intensity,
+    hemiS: hemi.color.clone(), env: scene.environmentIntensity, fog: fogCol.clone(), near: scene.fog.near, far: scene.fog.far, terr: out.terrainMat.color.clone(), farC: out.farMat.color.clone() };
+  const wx = { overcast: -1, heat: -1 };
+  const cGrey = new THREE.Color(0x8b939c), cHaze = new THREE.Color(0xe3d6bf), cWarm = new THREE.Color(0xffe2bc), cSkyGrey = new THREE.Color(0xc4ccd6);
+  out.setWeather = (overcast, heat) => {
+    if (Math.abs(overcast - wx.overcast) < 0.004 && Math.abs(heat - wx.heat) < 0.004) return;
+    wx.overcast = overcast; wx.heat = heat;
+    const o = overcast, h = heat;
+    su.turbidity.value = base.turb + o * 9 + h * 3; su.rayleigh.value = base.ray * (1 - 0.75 * o) * (1 - 0.3 * h); su.mieCoefficient.value = base.mie * (1 + 3 * o + 1.5 * h);
+    clouds.material.uniforms.uCover.value = o; clouds.material.uniforms.uDark.value = o * 0.9;
+    clouds.visible = true;
+    sun.intensity = base.sunI * (1 - 0.8 * o) * (1 + 0.12 * h); sun.color.copy(base.sunC).lerp(cWarm, h * 0.6);
+    hemi.intensity = base.hemiI * (1 + 0.6 * o); hemi.color.copy(base.hemiS).lerp(cSkyGrey, o);
+    scene.environmentIntensity = base.env * (1 - 0.35 * o);
+    fogCol.copy(base.fog).lerp(cGrey, o).lerp(cHaze, h * 0.7); scene.fog.color.copy(fogCol);
+    scene.fog.near = base.near * (1 - 0.7 * o) * (1 - 0.4 * h); scene.fog.far = base.far * (1 - 0.72 * o) * (1 - 0.35 * h);
+    out.terrainMat.color.copy(base.terr).multiplyScalar(1 - 0.22 * o).lerp(new THREE.Color(1, 0.93, 0.78), h * 0.25);
+    out.farMat.color.copy(base.farC).multiplyScalar(1 - 0.3 * o).lerp(new THREE.Color(0.55, 0.52, 0.36), h * 0.35);
+    wetU.uHeat.value = h; wetU.uRainGloss.value = o;
+  };
 
   out.update = (time) => { clouds.material.uniforms.time.value = time; };
   return out;

@@ -1,6 +1,7 @@
 // Event loading and decoding (SPEC.md §3). An event is viewer/events/<id>/event.json plus, per moto, an Int16 frame
 // file ([frame][rider][field], value = round(x * scale), little-endian) and a Uint8 wear file (per snapshot the rut
-// grid [rows][bins] as depth / 0.38 * 255, then the bump grid as bump * 255).
+// grid [rows][bins] as depth / 0.38 * 255, then the bump grid as bump * 255, then (v3, wear.grids) moisture * 255).
+// v3 frame fields (coolant, mud, stamina, goggles, clog, rain) and flag bits (8 pit, 16 steaming, 32 DNF) are read by name.
 
 export async function listEvents() {
   try {
@@ -56,16 +57,29 @@ export class Moto {
     // wear snapshots
     this.wear = null;
     if (wear && meta.wear) {
-      const w = meta.wear, cells = w.rows * w.bins, snaps = Math.min(w.snaps || 1e9, Math.floor(wear.length / (2 * cells)));
+      // SPEC v3: wear.grids lists the grids per snapshot (["rut","bump"] in v2, + "moisture" in v3)
+      const w = meta.wear, cells = w.rows * w.bins, grids = w.grids || ["rut", "bump"], G = grids.length;
+      const snaps = Math.min(w.snaps || 1e9, Math.floor(wear.length / (G * cells)));
       const list = [];
       for (let k = 0; k < snaps; k++) {
-        const t = w.times ? w.times[k] : this.gateAt + k * (w.every || 60);
-        list.push({ t, rut: wear.subarray(2 * k * cells, (2 * k + 1) * cells), bump: wear.subarray((2 * k + 1) * cells, (2 * k + 2) * cells) });
+        const t = w.times ? w.times[k] : (w.t0 ?? this.gateAt) + k * (w.every || 60);
+        const snap = { t };
+        grids.forEach((g, j) => { snap[g] = wear.subarray((G * k + j) * cells, (G * k + j + 1) * cells); });
+        list.push(snap);
       }
+      this.hasMoisture = grids.includes("moisture");
       this.wear = { rows: w.rows, bins: w.bins, snaps: list };
     }
   }
   has(f) { return f in this.F; }
+  // rain (0..1) at time t: the frame field if present, else event.json weather.rain_timeline for this moto
+  rainAt(t) {
+    if (this.has("rain")) return this.val(Math.max(0, Math.min(this.frames - 1, Math.round(t * this.hz))), 0, "rain");
+    const tl = this.rainTimeline; if (!tl || !tl.length) return 0;
+    if (t <= tl[0][0]) return tl[0][1];
+    for (let k = 1; k < tl.length; k++) if (t < tl[k][0]) { const [a, ra] = tl[k - 1], [b, rb] = tl[k]; return ra + (rb - ra) * (t - a) / (b - a); }
+    return tl.at(-1)[1];
+  }
   // raw value of field f for rider r at frame i (decoded)
   val(i, r, f) { const j = this.F[f]; return j === undefined ? undefined : this.data[(i * this.N + r) * this.nf + j] * this.inv[j]; }
   // decoded row of one rider at frame i into obj (fields by name)
@@ -95,7 +109,9 @@ export async function loadEvent(id, onProgress = () => {}) {
     let wb = null;
     if (m.wear && m.wear.file) { try { wb = new Uint8Array(await bin(base + m.wear.file)); } catch (e) { console.warn("wear", e); } }
     done++; onProgress(done / parts);
-    motos.push(new Moto(m, int16LE(fb), wb, ev.riders.length));
+    const mo = new Moto(m, int16LE(fb), wb, ev.riders.length);
+    mo.rainTimeline = ev.weather && ev.weather.rain_timeline ? ev.weather.rain_timeline[m.id] || null : null;
+    motos.push(mo);
   }
   return { ev, motos };
 }

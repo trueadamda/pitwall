@@ -169,6 +169,33 @@ table.t .p1 td { background: rgba(255, 210, 63, 0.08); }
 .podium div small { font-size: 11px; letter-spacing: 1.5px; color: var(--muted); font-weight: 700; }
 .podium .p1 { min-height: 150px; } .podium .p2 { min-height: 122px; } .podium .p3 { min-height: 104px; }
 
+/* ---------------------------------------------------------------- v3: weather chip, DNF / PIT, new banners, telemetry */
+.wx { position: absolute; top: 58px; right: 290px; display: flex; align-items: center; gap: 8px; padding: 4px 11px; border-radius: 8px; font-weight: 700; font-size: 12px; letter-spacing: 1.5px; pointer-events: none; }
+.wx[hidden] { display: none; }
+.wx i { font-style: normal; font-size: 17px; line-height: 1; color: #ffd23f; }
+.wx b { font-weight: 900; }
+.wx span { color: #c8ccd6; font-variant-numeric: tabular-nums; }
+.wx .rn { color: var(--muted); }
+.wx.wet i { color: #7fb8ff; } .wx.wet .rn { color: #9fc8ff; }
+.wx.hot i { color: var(--amber); } .wx.hot b { color: var(--amber); }
+#app:not([data-phase^="moto"]) .wx { right: 16px; }
+.row .g.dnf { color: #c8ccd6; background: #3a404c; border-radius: 3px; text-align: center; font-size: 10.5px; letter-spacing: 1px; }
+.row .g.pit { color: #000; background: #ffd23f; border-radius: 3px; text-align: center; font-size: 10.5px; letter-spacing: 1px; }
+.row.dnf { opacity: 0.5; filter: grayscale(1); }
+.banner .k.dnf { background: #3a404c; } .banner .k.steam { background: #e8edf2; color: #000; } .banner .k.pit { background: #ffd23f; color: #000; }
+.banner .k.pen { background: var(--amber); color: #000; } .banner .k.rain { background: #2f6fd6; } .banner .k.yel { background: #ffe500; color: #000; }
+.marks i.dnf { background: #8b93a5; } .marks i.pit { background: #ffd23f; height: 5px; top: 2px; } .marks i.rain { background: #5aa0ff; width: 3px; }
+.tele .v3x { display: none; }
+.tele.v3 .facts.v3x { display: grid; grid-template-columns: repeat(4, 1fr); margin-top: 4px; padding-top: 5px; }
+.tele.v3 .facts.v3x b { font-size: 13.5px; }
+.tele .f-cool.steam { animation: steam 0.8s steps(2) infinite; }
+@keyframes steam { 50% { color: #fff !important; } }
+.tele.v3 .stam { display: grid; grid-template-columns: 62px 1fr 38px; gap: 8px; align-items: center; margin-top: 6px; }
+.tele .stam small { font-size: 9px; color: var(--muted); font-weight: 700; letter-spacing: 1.2px; }
+.tele .stam i { height: 7px; border-radius: 4px; background: rgba(255,255,255,0.1); overflow: hidden; }
+.tele .stam i b { display: block; height: 100%; width: 0; background: var(--green); transition: width 0.2s; }
+.tele .stam em { font-style: normal; font-weight: 900; font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
+
 /* ---------------------------------------------------------------- phase visibility */
 #app[data-phase="qualifying"] .moto-only, #app[data-phase="intermission"] .moto-only, #app[data-phase="overall"] .moto-only { display: none !important; }
 #app:not([data-phase^="moto"]) #tower, #app:not([data-phase^="moto"]) #tele, #app:not([data-phase^="moto"]) #map, #app:not([data-phase^="moto"]) #clock,
