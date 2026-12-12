@@ -48,7 +48,7 @@ export function buildFurniture(ctx) {
     for (let s = 0; s < L; s += inTurn(s) ? 1.3 : 3.1) for (const sg of [-1, 1]) {
       if (inPitZone(s, sg, 0.5) || gateZone(s) || inBale(s)) continue;
       if (r() < 0.03) continue;
-      const hw = TG.hwAt(s), k = TG.kAt(s), y = TG.zAt(s) + TG.bermLift(k, hw, sg * hw) + 0.15;
+      const hw = TG.hwAt(s), y = TG.zAt(s) + TG.bermLift(TG.bermAt(s), hw, sg * hw) + 0.15;
       const v = 0.78 + r() * 0.2, dirt = r();
       const c = r() < 0.06 ? new THREE.Color(0.95, 0.75, 0.12) : new THREE.Color(v, v * 0.97, v * 0.92).lerp(new THREE.Color(0.45, 0.33, 0.22), dirt * dirt * 0.45);
       blocks.push({ p: TG.worldAt(s, sg * (hw + 0.3), y), yaw: TG.headingAt(s) + (r() - 0.5) * 0.07, roll: (r() - 0.5) * 0.06, c });

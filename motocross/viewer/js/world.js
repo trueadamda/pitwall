@@ -310,12 +310,12 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0, pitLane 
     for (let i = 0; i < NS; i++) {
       const s = i * STEP, z = T.z[i], hw = T.width[i] / 2, k = T.kappa[i], h = T.heading[i];
       const nxv = -Math.sin(h), nyv = Math.cos(h);
-      const eL = z + TG.bermLift(k, hw, hw), eR = z + TG.bermLift(k, hw, -hw);
+      const eL = z + TG.bermLift(TG.bermK[i], hw, hw), eR = z + TG.bermLift(TG.bermK[i], hw, -hw);
       const pk = smooth(0.12, 0.45, slope[i]), lp = lip[i], land = smooth(0.15, 0.5, -slope[i]) * 0.6, pad = 1 - padK(s);
       cols.forEach(([kind, sg, extra], j) => {
         const d = kind === "in" ? sg * hw : sg * (hw + extra);
         let y;
-        if (kind === "in") y = z + TG.bermLift(k, hw, d);
+        if (kind === "in") y = z + TG.bermLift(TG.bermK[i], hw, d);
         else { const e = sg > 0 ? eL : eR; y = kind === "shoulder" ? e - 0.05 : Math.min(e, TG.base[i]) - 0.45; }
         const v = i * nc + j, o = v * 3;
         tPos[o] = T.x[i] + nxv * d; tPos[o + 1] = y; tPos[o + 2] = -(T.y[i] + nyv * d);
@@ -323,7 +323,7 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0, pitLane 
         baseY[v] = y;
         const n = fbm(s * 0.06 + d * 0.2, d * 0.15, 3), n2 = fbm(s * 0.013, d * 0.05 + 3, 2);
         if (kind === "in") {
-          const berm = TG.bermLift(k, hw, d) > 0.05 ? 1.06 : 1;
+          const berm = TG.bermLift(TG.bermK[i], hw, d) > 0.05 ? 1.06 : 1;
           const edge = 1 - 0.12 * smooth(0.7, 1, Math.abs(sg));
           // loamy brown, a touch lighter where it's loose (lips), darker and packed on the faces and in the landings
           c.setRGB(0.98, 0.9, 0.82).multiplyScalar(berm * edge * (0.86 + 0.24 * n) * (0.92 + 0.16 * n2));
@@ -420,7 +420,7 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0, pitLane 
     const STR = 2, pc = [-1, -0.5, 0, 0.5, 1], rows = Math.ceil(NS / STR), pos = new Float32Array(rows * pc.length * 3), idx = [];
     for (let rr = 0; rr < rows; rr++) {
       const i = Math.min(NS - 1, rr * STR), z = T.z[i], hw = T.width[i] / 2, k = T.kappa[i], h = T.heading[i], nxv = -Math.sin(h), nyv = Math.cos(h);
-      pc.forEach((u, j) => { const d = u * hw, o = (rr * pc.length + j) * 3; pos[o] = T.x[i] + nxv * d; pos[o + 1] = z + TG.bermLift(k, hw, d) - 0.2; pos[o + 2] = -(T.y[i] + nyv * d); });
+      pc.forEach((u, j) => { const d = u * hw, o = (rr * pc.length + j) * 3; pos[o] = T.x[i] + nxv * d; pos[o + 1] = z + TG.bermLift(TG.bermK[i], hw, d) - 0.2; pos[o + 2] = -(T.y[i] + nyv * d); });
     }
     for (let rr = 0; rr < rows; rr++) { const a = rr * pc.length, b = ((rr + 1) % rows) * pc.length; for (let j = 0; j < pc.length - 1; j++) idx.push(a + j, b + j, a + j + 1, a + j + 1, b + j, b + j + 1); }
     const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(pos, 3)); g.setIndex(idx);
