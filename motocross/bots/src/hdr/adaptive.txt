@@ -1,6 +1,7 @@
 """adaptive: everything tuned does, plus it reads the track and the weather as they change and uses the whole toolbox.
 
 - Jumps, air and starts as tuned (mud on the face, packed mud's weight, yellow flags), shakes mud off in the air.
+- Traffic: tuned's lane keeping, following and fallen-rider avoidance, and it never jumps into a rider.
 - Lines: before every turn it reads the ruts, braking bumps and moisture in the left / centre / right lanes and
   works out which line is quickest now. In the wet it moves out of the roost of the rider in front.
 - Tyre: traction control on the throttle (keeps the slip ratio low), so the rear tyre lasts the moto.
@@ -18,3 +19,4 @@ SAFE_JUMPS, ADAPT, TC, WET_TRIM, STANCE, PIT, ROOST, SHAKE = False, True, True, 
 HEAT_PACKAGE, WET_PROTECTION, WET_VISION, WET_PRELOAD = "oversized_rad", "rubber_covers", "roll_off", 8.0
 COOL_ON, FAN_ON, TEAR_AT = 8.0, 15.0, 0.5
 WET_MARGIN = lambda gl: 1.0
+SCRUB_RISK = False

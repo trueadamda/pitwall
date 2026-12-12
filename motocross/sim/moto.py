@@ -1198,8 +1198,8 @@ class Race:
         r.roll += r.roll_rate * dt
         kb = G * math.tan(r.roll) / max(v, 2.5) ** 2
         kpath = cs * kb + (1 - cs) * steer * DIRECT_STEER
-        if rb > 0.3 and k and v < 12:           # rear brake pivots the rear round a tight turn
-            kpath += math.copysign(rb * 0.03, k)
+        if rb > 0.3 and k and v < 10:           # rear brake pivots the rear round a tight turn (fades out with speed)
+            kpath += math.copysign(rb * 0.03 * (1.0 - v / 10.0), k)
         # ---- ruts: lock the front wheel in, act like a little berm; crossing one at an angle unsettles the bike
         k_track = k / max(0.3, 1 - k * r.d)
         lock = 0.0

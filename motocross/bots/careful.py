@@ -24,9 +24,15 @@ def clamp(x, lo, hi):
     return lo if x < lo else hi if x > hi else x
 
 
+GAPS = []          # (lip s, kind) of the gap jumps (double, triple, step-up/down): rolled under 2 m/s so the bike
+                   # never leaves the ground (anything faster drops it nose-first into the gap)
+
+
 def init(track, params):
     P.update(params)
     L["length"] = float(track.get("length", 1879.0))
+    GAPS[:] = [(float(x), f.get("kind")) for f in track.get("features") or ()
+               if f.get("kind") in ("double", "triple", "step_up", "step_down", "custom") for x in f.get("lips") or ()]
 
 
 def setup(ctx):
@@ -53,6 +59,15 @@ def setup(ctx):
         st.update(tire_compound="hard", radiator_protection="none")
     CUR.update(compound=st["tire_compound"], heat=amb > 30)
     return st
+
+
+def gate_pick(ctx):
+    """The most inside gate with a free gate either side: room to launch without banging bars."""
+    free = set(ctx["free"])
+    for g in sorted(free):
+        if (g - 1 in free or g == 0) and g + 1 in free:
+            return g
+    return min(free)
 
 
 def grip(m):
@@ -111,10 +126,46 @@ def systems(state, out, mem):
         mem["pit_req"] = None
 
 
+def lane(state, mem):
+    """The middle of the track, unless someone is in it: the nearest lane clear of riders and of anyone down."""
+    me = state["me"]
+    d, v, hw = me["d"], me["speed"], me.get("half_width", 6.0)
+    for p in state["ahead"][int(min(40, 0.8 * v + 2)):int(min(60, 1.5 * v + 4))]:   # the track narrowing ahead
+        if p is not None:
+            hw = min(hw, p["width"] / 2)
+    obst, bands = [], []
+    lo, hi = -hw + 1.0, hw - 1.0
+    for o in state["riders"]:
+        if not o["down"] and -3.0 < o["ds"] < 3.0:      # alongside: we never cut across him
+            if o["d"] > d:
+                hi = min(hi, o["d"] - 1.4)
+            else:
+                lo = max(lo, o["d"] + 1.4)
+        if o["down"]:
+            for b in o.get("bodies") or [dict(ds=o["ds"], d=o["d"])]:
+                if -2.0 < b["ds"] < 70:
+                    obst.append((b["ds"], b["d"]))
+                    bands.append((b["d"] - 1.8, b["d"] + 1.8))
+        elif -3.0 < o["ds"] < 3.0 or (0 < o["ds"] < 20 and o["speed"] < v):
+            bands.append((o["d"] - 1.4, o["d"] + 1.4))
+    best, cost = max(lo, min(hi, d)), 1e9
+    x = -hw + 1.0
+    while x <= hw - 1.0:
+        c = abs(x) * 0.3 + abs(x - mem.get("lane", d)) * 0.5 + (0.0 if lo <= x <= hi else 100.0)
+        if any(a < x < b for a, b in bands):
+            c += 50.0
+        if c < cost:
+            best, cost = x, c
+        x += 0.5
+    mem["lane"] = best
+    mem["squeezed"] = cost >= 50.0      # no clear lane we can get to: drop back
+    return best, obst
+
+
 def drive(state):
     me, ahead, mem = state["me"], state["ahead"], state["mem"]
     if "margin" not in mem:
-        mem["margin"] = 0.82 + 0.05 * random.Random(me["name"]).random()
+        mem["margin"] = 0.86 + 0.04 * random.Random(me["name"]).random()
     if me.get("tire_compound"):
         CUR["compound"] = me["tire_compound"]
     v = me["speed"]
@@ -139,7 +190,8 @@ def drive(state):
     vv = max(v, 3.0)
     look = max(4.0, 0.6 * vv)
     k = vis[min(3, len(vis) - 1)]["curvature"]
-    psi_want = math.atan2(-me["d"], look)
+    d_t, obst = lane(state, mem)
+    psi_want = max(-0.2, min(0.2, math.atan2(d_t - me["d"], look)))
     k_cmd = k + 2.0 * (psi_want - me["yaw"]) / look
     phi = math.atan(k_cmd * vv * vv / P["g"])
     lean_cap = math.atan(0.85 * P["mu"] * me.get("surface_grip", 1.0))    # never ask for more lean than grip
@@ -156,7 +208,7 @@ def drive(state):
     yellow = state["race"].get("yellow_zones") or []
     s0 = me["s"]
     # the slowest speed needed for anything coming up, braking at 55% of grip
-    decel = 0.55 * mu * min(g_here, 1.0) * P["g"]
+    decel = 0.62 * mu * min(g_here, 1.0) * P["g"]
     target = 30.0
     for i, p in enumerate(vis[1:70], 1):
         limit = None
@@ -168,6 +220,8 @@ def drive(state):
             peak = max(q["z"] for q in vis[i:i + 12]) - p["z"]
             limit = 5.0 if peak > 1.8 else 7.0          # big lips get rolled at walking pace
             ss = (s0 + p["ds"]) % L["length"]
+            if any(0.0 <= (lp - ss) % L["length"] < 6.0 for lp, kind in GAPS):
+                limit = 1.6                             # a gap jump: crawl over the lip
             for z0, z1 in yellow:
                 if (ss - z0) % L["length"] <= (z1 - z0) % L["length"] + 30:
                     limit = 2.5                         # yellow flag: not even a hop (roll into a gap)
@@ -175,9 +229,18 @@ def drive(state):
             target = min(target, math.sqrt(limit * limit + 2 * decel * max(0.0, p["ds"] - 2)))
     if len(vis) < 100:          # can't see the end: be able to stop where the sight ends
         target = min(target, math.sqrt(2 * decel * max(0.0, len(vis) - 8)) + 3.0)
-    for o in state["riders"]:   # nobody gets run into
-        if 0 < o["ds"] < 30 and abs(o["d"] - me["d"]) < 1.2 and not o["airborne"] and o["speed"] < v:
-            target = min(target, math.sqrt(o["speed"] ** 2 + 2 * decel * max(0.0, o["ds"] - 3.0)) + 1.5)
+    for o in state["riders"]:   # nobody gets run into (or landed on)
+        if 0 < o["ds"] < 40 and not o["down"] and o["speed"] < v + 0.5 \
+                and (abs(o["d"] - me["d"]) < 1.5 or abs(o["d"] - d_t) < 1.5):
+            gap = 4.0 + (5.0 if o["airborne"] else 0.0)
+            target = min(target, math.sqrt(max(0.0, o["speed"]) ** 2 + 2 * decel * max(0.0, o["ds"] - gap)))
+    for ds0, bd in obst:        # somebody down ahead: round him at walking pace if he's anywhere near our way
+        if abs(bd - d_t) < 2.2 or abs(bd - me["d"]) < 2.2:
+            target = min(target, math.sqrt(3.0 ** 2 + 2 * decel * max(0.0, ds0 - 3.0)))
+        elif ds0 < 25:
+            target = min(target, 7.0)
+    if mem.get("squeezed"):
+        target = min(target, max(3.0, v - 2.5))
     pit = mem.get("pit_req")
     if pit:
         ds = (15.0 - s0) % L["length"]
@@ -189,11 +252,18 @@ def drive(state):
         throttle, brake = 0.0, min(1.0, (v - target) / 3)
     else:
         throttle, brake = 0.35, 0.0
+    near_gap = any(-0.5 <= (lp - s0 + 0.5) % L["length"] - 0.5 < 7.0 for lp, kind in GAPS)
+    if near_gap and v > 1.75:   # over a gap jump's lip under 2 m/s: the bike stays on the ground
+        throttle, brake = 0.0, min(1.0, 0.4 + (v - 1.75))
+    elif near_gap and v > 1.3:
+        throttle = min(throttle, 0.25)
     if me.get("slip_ratio", 0.0) > 0.1:
         throttle *= max(0.4, 1.0 - 2.5 * (me["slip_ratio"] - 0.1))
     rear = 0.3 * brake
     if abs(me["roll"]) > 0.2 or abs(phi) > 0.25:      # leaned over: no hard front brake (it washes out)
         rear, brake = min(1.0, rear + brake), min(brake, 0.25)
+    if k and 4.0 < v < 14.0:    # a hard rear brake in a turn pivots the rear round: at speed that's a lowside
+        rear = min(rear, 0.28)
     clutch = max(0.0, 0.55 - v / 12) if v < 6 else 0.0
     out.update(throttle=throttle, clutch=clutch, front_brake=brake, rear_brake=rear,
                steer=max(-1.0, min(1.0, steer)), rider_lean_y=-0.4 if me["rough"] > 0.3 else 0.0)

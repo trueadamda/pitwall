@@ -1,6 +1,7 @@
 """adaptive: everything tuned does, plus it reads the track and the weather as they change and uses the whole toolbox.
 
 - Jumps, air and starts as tuned (mud on the face, packed mud's weight, yellow flags), shakes mud off in the air.
+- Traffic: tuned's lane keeping, following and fallen-rider avoidance, and it never jumps into a rider.
 - Lines: before every turn it reads the ruts, braking bumps and moisture in the left / centre / right lanes and
   works out which line is quickest now. In the wet it moves out of the roost of the rider in front.
 - Tyre: traction control on the throttle (keeps the slip ratio low), so the rear tyre lasts the moto.
@@ -18,6 +19,7 @@ SAFE_JUMPS, ADAPT, TC, WET_TRIM, STANCE, PIT, ROOST, SHAKE = False, True, True, 
 HEAT_PACKAGE, WET_PROTECTION, WET_VISION, WET_PRELOAD = "oversized_rad", "rubber_covers", "roll_off", 8.0
 COOL_ON, FAN_ON, TEAR_AT = 8.0, 15.0, 0.5
 WET_MARGIN = lambda gl: 1.0
+SCRUB_RISK = False
 import math
 import random
 
@@ -42,20 +44,55 @@ def init(track, params):
     T["n"] = n
     sl = [(z[(i + 1) % n] - z[i]) / 0.25 for i in range(n)]
     T["sl"] = sl
-    whoops = [(f["start"], f["end"]) for f in track["features"] if f["peak"] < 0.7]
+    feats = track.get("features") or []
+    whoops = [(f["start"], f["end"]) for f in feats if f["peak"] < 0.7]
     T["whoops"] = whoops
-    LIPS[:] = [(i + 1) * 0.25 for i in range(n) if sl[i] > 0.12 and sl[(i + 1) % n] < sl[i] - 0.15
-               and not any(a - 1 <= i * 0.25 <= b for a, b in whoops)]
+    lips = sorted(float(x) for f in feats for x in (f.get("lips") or ()))
+    if not lips:                        # an old track without lip data: find them as sharp drops in slope
+        lips = [(i + 1) * 0.25 for i in range(n) if sl[i] > 0.12 and sl[(i + 1) % n] < sl[i] - 0.15
+                and not any(a - 1 <= i * 0.25 <= b for a, b in whoops)]
+    # crests that aren't lips: the top of a landing ramp (reached from the gap after rolling a double), the deck
+    # edge of a step-up. Ridden over fast they launch the bike like any lip, so they get planned like one.
+    crests = []
+    for i in range(n):
+        if z[i] >= z[i - 1] and z[i] > z[(i + 1) % n]:
+            up = (z[i] - z[i - 8]) / 2.0
+            down = (z[(i + 4) % n] - z[i]) / 1.0
+            x = i * 0.25
+            if up > 0.2 and down < up - 0.3 and not any(abs(((x - l) + T["length"] / 2) % T["length"] - T["length"] / 2) < 2.0
+                                                         for l in lips) \
+                    and not any(a - 1 <= x <= b for a, b in whoops):
+                smax = max(sl[i - m] for m in range(1, 13))
+                j = i - 1
+                while j > i - 12 and sl[j] < 0.85 * smax:
+                    j -= 1
+                crests.append(((j + 1) % n) * 0.25)     # where the steep part ends: the bike leaves the ground there
+    T["crests"] = crests
+    LIPS[:] = sorted(lips + crests)
+    T["bw"] = float(track.get("berm_width") or 4.0)
+    secs = [sc for sc in track.get("sections") or () if sc.get("kind") == "T"]
     k, i = track["kappa"], 0
+    TURNS[:] = []
+    bank_s = [0.0] * n
     while i < n:
         if k[i]:
             j = i
             while j < n and k[j] == k[i]:
                 j += 1
-            TURNS.append(dict(a=i * 0.25, b=j * 0.25, k=k[i], R=1 / abs(k[i]), hw=track["width"][(i + j) // 2] / 2))
+            a, b = i * 0.25, j * 0.25
+            mid = 0.5 * (a + b)
+            bank = T["berm_bank"]
+            for sc in secs:             # each turn's own berm: bowl berms steeper, off-cambers nearly flat
+                if sc["start"] - 0.5 <= mid <= sc["end"] + 0.5 and "bank" in sc:
+                    bank = math.radians(float(sc["bank"]))
+                    break
+            for m in range(i, j):
+                bank_s[m] = bank
+            TURNS.append(dict(a=a, b=b, k=k[i], R=1 / abs(k[i]), hw=track["width"][(i + j) // 2] / 2, bank=bank))
             i = j
         else:
             i += 1
+    T["bank_s"] = bank_s
 
 
 # ------------------------------------------------------------------ setup by weather
@@ -128,7 +165,12 @@ def setup(ctx):
 
 
 def gate_pick(ctx):
-    return min(ctx["free"])            # the inside one: Turn 1 is a left
+    """The most inside gate with a free gate either side (gates are 1 m apart; bars are 0.8 m wide): room to launch."""
+    free = set(ctx["free"])
+    for g in sorted(free):
+        if (g - 1 in free or g == 0) and g + 1 in free:
+            return g
+    return min(free)
 
 
 # ------------------------------------------------------------------ grip and moisture
@@ -197,22 +239,42 @@ def fly(s, z, vx, vz, dt=0.02, max_t=3.0):
     return s, 0.0, 99.0, t, 0.0
 
 
+def depart(lip, u):
+    """Where and how the bike leaves the ground near this lip at speed u: (s, z, launch angle). A sharp lip throws
+    it off at the lip with the face's angle; a rounded crest lets go where the ground falls away faster than a
+    ballistic arc (as the sim does: a slope drop of more than 0.15 in one 0.25 m step launches with the face's slope)."""
+    n, sl, z = T["n"], T["sl"], T["z"]
+    i0 = int(round((lip % T["length"]) / 0.25))
+    for i in range(i0 - 4, i0 + 12):
+        sp, sc = sl[(i - 1) % n], sl[i % n]
+        use = sp if (sp - sc > 0.15 and sp > 0.1) else sc
+        gam = math.atan(use)
+        dt = 0.25 / max(0.5, u * math.cos(gam))
+        if u > 2.0 and z[i % n] + use * 0.25 - 0.5 * P["g"] * dt * dt > z[(i + 1) % n] + 0.002:
+            return i * 0.25, z[i % n], gam
+    return lip, ground(lip)[0], math.atan(ground(lip - 0.1)[1])
+
+
 def plan_jump(lip, stiff):
     """Every clean way over this lip at this ride height: (good, survivable), u = launch speed. Cached."""
     stiff = round(stiff * 25) / 25
     key = (round(lip % T["length"], 2), stiff)
     if key in PLANS:
         return PLANS[key]
-    z_lip = ground(lip)[0]
-    gam = math.atan(ground(lip - 0.3)[1])
     pop = 0.3 * (stiff - 0.5)
     hard = 5.3 + 1.2 * (stiff - 0.55)
     good, survivable = [], []
+    face = 0.0                          # length of the steep part of the face (a scrub needs time on it to wind up)
+    while face < 12.0 and ground(lip - face - 0.1)[1] > 0.12:
+        face += 0.25
     for scrub in (0.0, 1.0):
         for u10 in range(30, 270, 5):
             u = u10 / 10
+            if scrub and (u < 10.5 or face < 0.22 * u):
+                continue
             cut = P["scrub_cut"] * scrub
-            land, sl, impact, air, vt = fly(lip, z_lip, u * math.cos(gam) * (1 - 0.03 * scrub),
+            s0, z0, gam = depart(lip, u)
+            land, sl, impact, air, vt = fly(s0, z0, u * math.cos(gam) * (1 - 0.03 * scrub),
                                             u * math.sin(gam) * (1 - cut) + pop, dt=0.01)
             if air < 0.25:
                 ok = impact < 6.0
@@ -221,6 +283,14 @@ def plan_jump(lip, stiff):
                 ok = impact < hard and need < 0.42 * air + 0.08 and sl < 0.05 and (scrub == 0 or air > 0.5)
                 if not ok and scrub == 0 and u <= 8.0 and impact < 7.8 and need < 0.42 * air + 0.2:
                     survivable.append(dict(u=u, scrub=0.0, score=vt, air=air, impact=impact, land=land - lip))
+            if ok and scrub and not SCRUB_RISK:
+                # a scrub that only half winds up (the face is short, or the lip catches the wind-up) flies longer:
+                # that must still be a landing we ride away from
+                s1, z1, g1 = depart(lip, u)
+                l2, sl2, imp2, air2, vt2 = fly(s1, z1, u * math.cos(g1) * 0.99, u * math.sin(g1) * (1 - 0.35 * P["scrub_cut"]) + pop,
+                                               dt=0.01)
+                need2 = abs(math.atan(sl2) - (g1 * 0.83 + P["takeoff_spin"] * air2))
+                ok = imp2 < 7.8 + 1.6 * (stiff - 0.55) and need2 < 0.42 * air2 + 0.2 and sl2 < 0.15
             if ok:
                 good.append(dict(u=u, scrub=scrub, score=vt - 0.8 * air, air=air, land=land - lip))
     good.sort(key=lambda g: -g["score"])
@@ -228,21 +298,21 @@ def plan_jump(lip, stiff):
     return PLANS[key]
 
 
-def roll_speed(lip, stiff):
-    """Fastest lip speed that stays under 0.8 s of air (a yellow flag): over a double that means rolling
-    into the gap, not jumping it."""
-    key = ("roll", round(lip % T["length"], 2), round(stiff * 25) / 25)
+def roll_speed(lip, stiff, max_air=0.8):
+    """Fastest lip speed that stays under max_air s of air (0.8: a yellow flag) and lands softly: over a double that
+    means rolling into the gap, not jumping it."""
+    key = ("roll", round(lip % T["length"], 2), round(stiff * 25) / 25, max_air)
     if key in PLANS:
         return PLANS[key]
-    z_lip = ground(lip)[0]
-    gam = math.atan(ground(lip - 0.3)[1])
     pop = 0.3 * (stiff - 0.5)
-    best = 1.5
+    best = 1.2                          # (the sim never launches a bike slower than 2 m/s)
     for u10 in range(15, 120, 5):
         u = u10 / 10
-        land, sl, impact, air, vt = fly(lip, z_lip, u * math.cos(gam), u * math.sin(gam) + pop, dt=0.01)
-        if air < 0.8:
-            best = u
+        s0, z0, gam = depart(lip, u)
+        land, sl, impact, air, vt = fly(s0, z0, u * math.cos(gam), u * math.sin(gam) + pop, dt=0.01)
+        need = abs(math.atan(sl) - (gam + P["takeoff_spin"] * air))
+        if (air < 0.22 and impact < 5.5) or (air < max_air and impact < 5.0 and need < 0.42 * air + 0.05):
+            best = u                    # a hop the bike follows the ground through, or a matched little landing
         else:
             break
     PLANS[key] = best
@@ -280,9 +350,9 @@ def next_lip(s, within=60.0):
     L = T["length"]
     best = None
     for lip in LIPS:
-        ds = (lip - s) % L
-        if 0.3 < ds < within and (best is None or ds < best[0]):
-            best = (ds, lip)
+        ds = (lip - s + 1.0) % L - 1.0        # a lip just under the front wheel (we're still on the ground) counts
+        if -0.7 < ds < within and (best is None or ds < best[0]):
+            best = (max(0.0, ds), lip)
     return best
 
 
@@ -309,7 +379,7 @@ def turn_line(t):
         return LINES[t["a"]][:3]
     sgn = 1.0 if t["k"] > 0 else -1.0
     d = -sgn * (t["hw"] - LINE_IN)
-    return d, t["R"] + t["hw"] - LINE_IN, T["berm_bank"]
+    return d, t["R"] + t["hw"] - LINE_IN, t["bank"]
 
 
 def rut_bank(depth):
@@ -358,7 +428,7 @@ def choose_line(t, da, db, ahead, d_now, tire):
     for lane, d in ((outside, -sgn * (hw - LINE_IN)), (1, 0.0), (inside, sgn * hw * 0.62)):
         R = t["R"] - sgn * d
         if lane == outside:
-            berm = T["berm_bank"] * (1 - 0.6 * min(1.0, max(0.0, rut[lane] - 0.2) / 0.18))
+            berm = t["bank"] * (1 - 0.6 * min(1.0, max(0.0, rut[lane] - 0.2) / 0.18))
             bank = max(berm, rut_bank(rut[lane]))
         else:
             bank = rut_bank(rut[lane])
@@ -393,6 +463,168 @@ def upcoming_turns(s, within):
             out.append((da, db, t))
     out.sort(key=lambda x: x[0])
     return out
+
+
+
+# ------------------------------------------------------------------ traffic: riders and fallen bodies (v4 contacts)
+W_RIDE, W_AIR, W_BIKE, W_BODY = 1.25, 1.55, 1.5, 1.3     # lateral half-gaps we keep (contact is at 0.8 / 0.55)
+
+
+def lat_rate(v):
+    """How fast we can move across the track (m/s): the line follower caps the heading at ~0.2 rad, lean lag."""
+    return 0.17 * max(v, 3.0)
+
+
+def bodies_of(o):
+    """A downed rider's obstacles: (ds_lo, ds_hi, d_lo, d_hi, kind). Walking back = the gap between him and the bike."""
+    bs = o.get("bodies") or [dict(kind="bike", ds=o["ds"], d=o["d"])]
+    out = []
+    bike = next((b for b in bs if b.get("kind") == "bike"), None)
+    for b in bs:
+        w = W_BIKE if b.get("kind") == "bike" else W_BODY
+        if b.get("kind") == "rider" and b.get("state") == "remounting":
+            continue
+        out.append((b["ds"] - 1.4, b["ds"] + 1.4, b["d"] - w, b["d"] + w, b.get("kind", "bike")))
+        if b.get("kind") == "rider" and bike is not None and b.get("state") in ("walking", "lying", "lifting") \
+                and abs(b["ds"] - bike["ds"]) < 10:
+            lo, hi = sorted((b["ds"], bike["ds"]))
+            out.append((lo - 1.0, hi + 1.0, min(b["d"], bike["d"]) - W_BODY, max(b["d"], bike["d"]) + W_BODY, "path"))
+    return out
+
+
+def traffic(state, d_want, lim, lip, decel, in_turn):
+    """Pick a lane clear of the riders around us and of anything lying on the track, and the speed that keeps us
+    off them: (d_target, v_cap, info). Faster riders behind are theirs to avoid; we just never move into them."""
+    me = state["me"]
+    v, d = me["speed"], me["d"]
+    vv = max(v, 3.0)
+    lr = lat_rate(v)
+    near_lip = lip is not None and lip[0] < 1.6 * vv + 6
+    wall_l, wall_r = lim, -lim          # riders alongside: we can't go through them
+    bands = []                          # (lo, hi, t): lateral band to keep out of, t seconds from now
+    ahead = []                          # (ds, d, speed, w, airborne, name) riding riders ahead that could be in our way
+    obst = []                           # (ds_lo, ds_hi, d_lo, d_hi, kind)
+    look_obs = max(30.0, 2.5 * vv + vv * vv / (2 * max(decel, 2.0)))
+    seen = state["mem"].setdefault("lat_seen", {})     # name -> (t, d, lateral speed): who's drifting across
+    t_now = state["t"]
+    whoop = any(a - 3 <= me["s"] <= b for a, b in T["whoops"])
+    for o in state["riders"]:
+        ods = o["ds"]
+        if o.get("down"):
+            seen.pop(o["name"], None)
+            for b in bodies_of(o):
+                if b[1] > -0.5 and b[0] < look_obs:
+                    obst.append(b)
+                    bands.append((b[2], b[3], max(0.0, b[0]) / vv))
+            continue
+        prev = seen.get(o["name"])
+        vd = 0.0
+        if prev is not None and 0.0 < t_now - prev[0] < 0.3:
+            vd = 0.6 * prev[2] + 0.4 * (o["d"] - prev[1]) / (t_now - prev[0])
+        seen[o["name"]] = (t_now, o["d"], vd)
+        vd = max(-4.0, min(4.0, vd))
+        rel = o["speed"] - v
+        air = o["airborne"] or me["airborne"] or near_lip or whoop
+        w = W_AIR if air else W_RIDE
+        if in_turn:
+            w += 0.15
+        L = 2.6
+
+        def band(t):
+            od2 = o["d"] + vd * min(t, 1.5)
+            return (min(o["d"], od2) - w, max(o["d"], od2) + w, t)
+        if abs(ods) < L:                # alongside: a wall on his side, and keep the gap
+            if o["d"] >= d:
+                wall_l = min(wall_l, o["d"] - w)
+            else:
+                wall_r = max(wall_r, o["d"] + w)
+            bands.append(band(0.5))
+            if ods > -1.0:
+                ahead.append((ods, o["d"], o["speed"], w, o["airborne"], o["name"], vd))
+            continue
+        if ods > 0:
+            t_c = (ods - L) / -rel if rel < -0.05 else 99.0
+            if t_c < 2.5 or ods < 4.0 + 0.35 * vv:
+                bands.append(band(min(t_c, 2.5)))
+            if ods < 60:
+                ahead.append((ods, o["d"], o["speed"], w, o["airborne"], o["name"], vd))
+        else:                           # behind: closing on us? never move into his path (holding ours is fine)
+            t_c = (-ods - L) / rel if rel > 0.05 else 99.0
+            if t_c < 1.5 and abs(o["d"] - d) >= w:
+                bands.append(band(t_c))
+    lo, hi = max(-lim, wall_r), min(lim, wall_l)
+    if lo > hi:                         # squeezed between two riders: hold the middle
+        lo = hi = 0.5 * (lo + hi)
+
+    def blocked(x):
+        for a, b, t in bands:
+            if a < x < b:
+                return True
+        return False
+
+    def reach_ok(x):
+        """Can we get to x before the first conflict we'd meet on the way (bands over our current spot)?"""
+        need = abs(x - d)
+        for a, b, t in bands:
+            if a < d < b and not (a < x < b):
+                if need > lr * max(0.0, t - 0.3) + 0.3:
+                    return False
+        return True
+    cands = [min(hi, max(lo, d_want))]
+    for a, b, t in bands:
+        cands += [a - 0.05, b + 0.05]
+    cands += [lo, hi, d]
+    best, best_c = None, 1e9
+    for x in cands:
+        if x < lo - 1e-6 or x > hi + 1e-6 or blocked(x):
+            continue
+        c = abs(x - d_want) + (0.0 if reach_ok(x) else 6.0) + 0.3 * abs(x - d)
+        if c < best_c:
+            best, best_c = x, c
+    if best is None:
+        best = min(hi, max(lo, d))
+    d_t = best
+    # speed: never arrive on someone (or something) we can't be beside by then
+    cap = 60.0
+    for ods, od, osp, w, oair, name, vd in ahead:
+        t_r = max(0.0, ods - 1.0) / max(0.5, v - osp) if v > osp else 3.0
+        d_eff = d + max(-0.7 * lr * t_r, min(0.7 * lr * t_r, d_t - d))
+        od_at = od + vd * min(t_r, 1.5)
+        if abs(od - d_eff) < w - 0.1 or abs(od_at - d_eff) < w - 0.1:
+            gap = 2.6 + 0.12 * v + (4.0 if (oair or near_lip or whoop) else 0.0)
+            cap = min(cap, math.sqrt(max(0.0, osp) ** 2 + 2 * decel * 0.8 * max(0.0, ods - gap)))
+            if abs(ods) < 2.6:
+                cap = min(cap, max(0.0, osp - 1.0))     # level with him on his line: drop back
+    for b0, b1, a, b, kind in obst:
+        t_r = max(0.0, b0) / vv
+        d_eff = d + max(-lr * t_r, min(lr * t_r, d_t - d))
+        if a < d_eff < b or a < d_t < b:
+            cap = min(cap, math.sqrt(3.5 ** 2 + 2 * decel * 0.8 * max(0.0, b0 - 2.0)))
+    close = any(0 < a[0] < 6.0 and abs(a[1] - d) < a[3] for a in ahead) or \
+        any(b0 < 8.0 and b[2] < d < b[3] for b in obst for b0 in (b[0],))
+    return d_t, cap, dict(obst=obst, ahead=ahead, close=close)
+
+
+def jump_clear(state, lp, dist, pick, d_t, info):
+    """Is it safe to fly this pick: nobody down near the landing, nobody we'd land on or fly into?"""
+    me = state["me"]
+    v = max(me["speed"], 3.0)
+    land = (pick.get("land") or 0.0)
+    for b0, b1, a, b, kind in info["obst"]:
+        if b1 > dist - 2.0 and b0 < dist + max(land, 6.0) + 12.0 and a - 1.2 < d_t < b + 1.2:
+            return False
+    if pick.get("air", 0.0) < 0.3:
+        return True
+    t_land = dist / v + pick["air"]
+    for ods, od, osp, w, oair, name, vd in info["ahead"]:
+        if abs(od - d_t) > W_AIR + 0.2:
+            continue
+        o_land = ods + osp * t_land * 0.85
+        if -4.0 < dist + land - o_land < 9.0:       # we'd come down on him (or right behind him)
+            return False
+        if abs(ods) < 3.0:                          # side by side into the jump: mid-air
+            return False
+    return True
 
 
 # ------------------------------------------------------------------ the bike's systems (v3)
@@ -570,20 +802,14 @@ def drive(state):
         d_target = turn_line(turns[0][2])[0]
     else:
         nxt = turns[0] if turns else None
-        if nxt and nxt[0] < max(70.0, 3.5 * v):
-            d_target = turn_line(nxt[2])[0]
+        if nxt:
+            dl_n = turn_line(nxt[2])[0]
+            # time to get across to the turn's line (a lateral move is slow) + a margin to settle on it
+            need = max(70.0, 3.5 * v, max(v, 8.0) * (abs(dl_n - d) / lat_rate(v) + 1.5))
+            if nxt[0] < need:
+                d_target = dl_n
     mem["d_target"] = d_target
     hw_soon = min(hw, T["width"][int(((s + 0.8 * v + 2) % T["length"]) / 0.25) % T["n"]] / 2)
-    for o in state["riders"]:           # someone slower right in front on our line: go round (never mid-turn,
-        if in_turn:                     # and never round the outside of a line that's already at the edge)
-            break
-        if 0 < o["ds"] < 10 and abs(o["d"] - d_target) < 1.2 and o["speed"] < v and not o["airborne"]:
-            side = 1.0 if o["d"] <= d_target else -1.0
-            cand = o["d"] + side * 2.2
-            if abs(cand) > hw_soon - 1.5:
-                cand = o["d"] - side * 2.2
-            d_target = cand
-            break
     if ROOST and me.get("surface_moisture", 0.0) > 0.35 and not in_turn and (not turns or turns[0][0] > 25):
         for o in state["riders"]:       # out of the roost: mud and clog come from the wheel in front
             if 0.3 < o["ds"] < 14 and abs(o["d"] - d_target) < 1.6 and not o["airborne"] and not o["down"]:
@@ -592,7 +818,11 @@ def drive(state):
                     side = -side
                 d_target = o["d"] + side * 1.9
                 break
-    d_target = max(-hw_soon + 0.8, min(hw_soon - 0.8, d_target))
+    g_brk_here = grip(comp, me.get("surface_moisture", 0.0))[1]
+    decel = mem["brake_k"] * mu_tire * min(g_here, grip(comp, moist(state, 15.0, d, hw))[0]) * g * g_brk_here
+    d_line = max(-hw_soon + 0.8, min(hw_soon - 0.8, d_target))
+    d_target, v_traffic, tr_info = traffic(state, d_line, hw_soon - 0.8, lip, decel, in_turn)
+    diverted = abs(d_target - d_line) > 1.0
     squaring = lip is not None and lip[0] < max(8.0, 1.1 * v)
     look = max(6.0, 1.0 * v)
     psi_want = 0.0 if squaring else max(-0.2, min(0.2, math.atan2(d_target - d, look)))
@@ -601,8 +831,9 @@ def drive(state):
     mu = mu_tire * g_here
     phi = math.atan(k_cmd * max(v, 3) ** 2 / g)
     k0 = T["kappa"][int((s % T["length"]) / 0.25) % T["n"]]
-    on_berm = k0 != 0 and d * -math.copysign(1, k0) > hw - 3.6
-    cap = math.atan(mu * 0.93) + (T["berm_bank"] if on_berm and phi * k0 > 0 else 0.0)
+    i0 = int((s % T["length"]) / 0.25) % T["n"]
+    on_berm = k0 != 0 and d * -math.copysign(1, k0) > hw - T["bw"] + 0.4
+    cap = math.atan(mu * 0.93) + (T["bank_s"][i0] if on_berm and phi * k0 > 0 else 0.0)
     cap = min(cap, P["lean_max"] - 0.02)
     phi = max(-cap, min(cap, phi))
     lean_x = 0.5 if on_berm and abs(phi) > 0.3 else 0.0
@@ -611,13 +842,21 @@ def drive(state):
     lean_x *= 1 if phi > 0 else -1
 
     # ---------------- speed plan
-    g_brk_here = grip(comp, me.get("surface_moisture", 0.0))[1]
-    decel = mem["brake_k"] * mu_tire * min(g_here, grip(comp, moist(state, 15.0, d, hw))[0]) * g * g_brk_here
-    target = 40.0
+    target = v_traffic
     for da, db, t in turns[:3]:
         dl, R, bank = turn_line(t)
-        if abs(d - dl) > 2.5 and da < 10:   # off our line: plain flat grip at the radius we're on
-            R, bank = t["R"] - d * (1 if t["k"] > 0 else -1), 0.0
+        d_use = None
+        if da < 60:                     # off our line: where we'll really be when we get there
+            t_get = max(0.0, da - 2.0) / max(v, 3.0)
+            d_pred = d + max(-lat_rate(v) * 0.8 * t_get, min(lat_rate(v) * 0.8 * t_get, dl - d))
+            if abs(d_pred - dl) > 1.5:
+                d_use = d_pred
+        if da < 60 and diverted:
+            d_use = d_target if d_use is None or abs(d_target) > abs(d_use) else d_use     # traffic: another line
+        if d_use is not None:
+            sgn_t = 1.0 if t["k"] > 0 else -1.0
+            R = max(3.0, t["R"] - d_use * sgn_t)
+            bank = t["bank"] if -sgn_t * d_use > t["hw"] - T["bw"] + 0.4 else 0.0
         rmax = 0.0                      # a rut dug through the berm takes its banking away (and holds the bike in)
         ahead = state["ahead"]
         lane = lane_of(dl, t["hw"])
@@ -626,7 +865,7 @@ def drive(state):
             if p is not None:
                 rmax = max(rmax, p["rut"][lane])
         if rmax > 0.2:
-            bank = min(bank, max(T["berm_bank"] * (1 - 0.6 * min(1.0, (rmax - 0.2) / 0.18)), rut_bank(rmax)))
+            bank = min(bank, max(t["bank"] * (1 - 0.6 * min(1.0, (rmax - 0.2) / 0.18)), rut_bank(rmax)))
         gl = grip(comp, moist_span(state, da, min(db, da + 60.0), dl, t["hw"]))[0]
         if da == 0.0:
             gl = min(gl, g_here + 0.03)
@@ -646,45 +885,69 @@ def drive(state):
         g_drive = grip(comp, m_lip)[0] * (1.0 + (0.3 if comp == "paddle" else 0.0) * clamp((m_lip - 0.2) / 0.8, 0, 1))
         a_cap = 0.95 * mu_tire * g_drive * g
         u_reach = reach(v, me["gear"], max(0.0, dist - 1), climb, a_cap, mass_f) * mudf
-        for o in state["riders"]:       # stuck behind someone on the run-up: we only get his speed (and a bit)
-            if 0 < o["ds"] < min(35.0, dist + 3) and abs(o["d"] - d) < 1.3 and not o["down"] and not o["airborne"]:
-                u_reach = min(u_reach, (o["speed"] + 2.0) * mudf)
+        for o in state["riders"]:       # behind someone in our lane into the jump: never jump faster than him (we'd
+            if o["down"] or abs(o["d"] - d) > W_AIR + 0.2:      # catch him in the air or come down on him)
+                continue
+            if 0 < o["ds"] < min(35.0, dist + 3):
+                close_in = o["ds"] < 0.8 * v + 6.0
+                u_reach = min(u_reach, (o["speed"] - (0.5 if close_in else -2.0)) * mudf)
+            elif o["airborne"] and 0 < o["ds"] < dist + 30:
+                u_reach = min(u_reach, (o["speed"] - 0.5) * mudf)
         opts, survivable = plan_jump(lp, stiff)
+        u_min = math.sqrt(max(0.0, v * v - 2 * g * climb - 2 * decel * max(0.0, dist - 1.5))) * mudf   # braking all the way
         yellow = in_yellow(state, lp - 3.0, lp + 40.0)
         if yellow:                       # no big air landing under a yellow flag (past the zone is fine)
             ok = lambda o: o["air"] < 0.8 or not in_yellow(state, lp + o["land"] - 5.0, lp + o["land"] + 5.0)
             opts = [o for o in opts if ok(o)]
             survivable = [o for o in survivable if ok(o)]
-        if SAFE_JUMPS:
-            safe = sorted((o for o in opts if not o["scrub"]), key=lambda o: o["u"])
-            reachable = [o for o in safe if o["u"] <= u_reach - 1.2]
-            pick = reachable[len(reachable) // 4] if reachable else None     # the slow end of the window
-        else:
-            pick = next((o for o in opts if o["u"] <= u_reach - 0.4 - (0.6 if mudf < 0.97 else 0.0)), None)
-        if pick is None:        # can't get there fast enough: the best landing we can still make, or roll it
-            pick = max((o for o in survivable if o["u"] <= u_reach - 0.4), key=lambda o: o["u"], default=None)
-            if pick is None:
-                pick = min(opts, key=lambda o: o["u"]) if opts else dict(u=4.0, scrub=0.0, air=0.0)
-                if yellow:
-                    pick = dict(u=roll_speed(lp, stiff), scrub=0.0, air=0.0)
+        on_face = dist < max(6.0, 0.5 * v) or (me["slope"] > 0.1 and dist < 9)
         prev = mem.get("pick")
-        if prev and prev[0] == round(lp, 1) and dist < 22 and not (yellow and prev[1] not in opts + survivable
-                                                                     and prev[1].get("air", 0) >= 0.8) \
-                and (prev[1]["u"] <= u_reach + 0.6 or (me["slope"] > 0.1 and dist < 9)):
-            pick = prev[1]                  # committed: no changing our mind on the run-up
+        prev = prev[1] if prev and prev[0] == round(lp, 1) else None
+        if on_face and prev is not None:
+            pick = prev                 # on the face: committed, whatever happens now
+        else:
+            u_hi = u_reach - 0.4 - (0.6 if mudf < 0.97 else 0.0)
+            if dist < 25:               # held up by traffic: plan on the speed we'll actually have
+                u_hi = min(u_hi, (v_traffic + 0.5) * mudf)
+            fine = lambda o: jump_clear(state, lp, dist, o, d_target, tr_info)
+            cands = [o for o in opts if o["u"] <= u_hi]
+            if SAFE_JUMPS:              # the slow end of the window, never a scrub
+                cands = sorted((o for o in cands if not o["scrub"] and o["u"] <= u_reach - 1.2), key=lambda o: o["u"])
+                cands = cands[len(cands) // 4:] + cands[:len(cands) // 4][::-1]
+            pick = next((o for o in cands if o["u"] >= u_min - 0.3 and fine(o)), None)
+            if pick is None:
+                pick = max((o for o in survivable if u_min - 0.3 <= o["u"] <= u_hi and fine(o)),
+                           key=lambda o: o["u"], default=None)
+            if pick is None:            # roll it, if we can still slow down for that
+                ru = roll_speed(lp, stiff, 0.8 if yellow and not tr_info["obst"] else 0.5)
+                if ru >= u_min - 1.5 or not (cands or survivable):
+                    pick = dict(u=ru, scrub=0.0, air=0.0, land=0.0, roll=True)
+            if pick is None:            # too late to roll: the best landing we can still make
+                pick = next((o for o in opts if u_min - 0.3 <= o["u"] <= u_reach), None) or \
+                    max(survivable or [dict(u=4.0, scrub=0.0, air=0.0, land=0.0)], key=lambda o: o["u"])
+            if prev is not None and dist < 22 and prev is not pick and prev["u"] <= u_hi + 0.6 \
+                    and prev["u"] >= u_min - 0.5 and fine(prev) and (not yellow or prev in opts + survivable
+                                                                     or prev.get("roll")):
+                pick = prev             # committed: no changing our mind on the run-up
         mem["pick"] = (round(lp, 1), pick)
         u_lip = pick["u"] / mudf
-        if me["slope"] > 0.1 and dist < 9:      # on the face: aim for the planned lip speed
+        if on_face:                     # on the face: aim for the planned lip speed (traffic only if he's right there)
             v_lip = math.sqrt(max(0.0, v * v - 2 * g * climb))
-            target = min(target, u_lip + (v - v_lip))
-            scrub = pick["scrub"] > 0 and dist < max(4.5, 0.45 * v)
+            face_t = u_lip + (v - v_lip)
+            target = min(face_t, v_traffic) if tr_info["close"] else face_t
+            if target < face_t - 1.0 and not pick.get("roll") and (pick.get("air", 0) > 0.4 or pick.get("land", 0) > 3):
+                # made to slow down on the face (someone right in front): a gap jump at half speed drops us into
+                # the gap nose first, so crawl over the lip instead
+                pick = dict(u=roll_speed(lp, stiff, 0.5), scrub=0.0, air=0.0, land=0.0, roll=True)
+                mem["pick"] = (round(lp, 1), pick)
+                target = min(target, pick["u"] / mudf + (v - math.sqrt(max(0.0, v * v - 2 * g * climb))))
+            if mem.get("scrub_for") != round(lp, 1):        # the scrub is decided once, at the foot of the face
+                mem["scrub_for"] = round(lp, 1)
+                mem["scrub_on"] = pick["scrub"] > 0 and v > 10.0
+            scrub = mem["scrub_on"] and dist < max(4.5, 0.45 * v)
         else:
             v_base = math.sqrt(u_lip ** 2 + 2 * g * climb * 0.9)
             target = min(target, math.sqrt(v_base ** 2 + 2 * decel * max(0.0, dist - 7)))
-    for o in state["riders"]:           # never run into the back of someone: a take-out is a crash and 10 s
-        if 0 < o["ds"] < 30 and abs(o["d"] - d) < 1.15 and not o["down"] and not o["airborne"] and o["speed"] < v:
-            v_ok = math.sqrt(o["speed"] ** 2 + 2 * decel * max(0.0, o["ds"] - 3.0))
-            target = min(target, v_ok + (0.8 if in_turn else 1.5))     # bumping him shoves us sideways
     ps = pit_speed(state, mem) if PIT else None
     if ps is not None:
         target = min(target, ps)
@@ -696,6 +959,11 @@ def drive(state):
         throttle, brake = 0.0, min(1.0, (v - target) / 2.5)
     else:
         throttle, brake = 0.5, 0.0
+    rolling = lip is not None and lip[0] < 6.0 and (mem.get("pick") or (0, {}))[1].get("roll")
+    if rolling and v > 1.75:            # rolling a lip: over it under 2 m/s or the bike flies off it
+        throttle, brake = 0.0, min(1.0, 0.4 + (v - 1.75))
+    elif rolling and v > 1.3:
+        throttle = min(throttle, 0.25)
     if me["recovering"]:
         throttle = min(throttle, 0.6)
     if me.get("is_steaming") or (me.get("coolant_level", 1.0) < 0.6 and me.get("coolant_temp_c", 0.0) > me.get("boil_c", 115.0) - 4):
@@ -712,6 +980,10 @@ def drive(state):
         rear = max(rear, 0.25)
     if abs(me["roll"]) > 0.25 or abs(phi) > 0.3:    # leaned over: trail the rear brake, keep the front light
         rear, brake = min(1.0, max(brake, 0.2) * 1.6) if brake > 0 else 0.0, min(brake, 0.25 if not wet_here else 0.18)
+    if k0 and 4.0 < v < 14.0:
+        # in a turn below ~12 m/s a hard rear brake pivots the rear round (tightens the line): at speed that's a
+        # lowside, so keep it under the pivot threshold
+        rear = min(rear, 0.28)
     clutch = max(0.0, 0.5 - v / 14) if v < 7 else 0.0   # launches and restarts
     steer = steer_for(phi, v, k_cmd, lean_x)
     rut = me.get("rut", 0.0)
