@@ -1,0 +1,22 @@
+"""tuned: plans every jump, flies the bike, rides the berms. One fixed line all day.
+
+- Jumps: for each lip it simulates the flight over the real terrain at a range of take-off speeds, with and
+  without a scrub, and keeps the speeds that land clean. On the way in it aims for the fastest one it can reach.
+  In the wet it allows for the mud stealing launch speed on the face (aims faster at the lip, or rolls / doubles
+  when it can't get there on the slippery run-up) and for packed mud softening the bike. No big air under a yellow.
+- Air: predicts where it will land; throttle (nose up) / rear brake (nose down) to match the landing slope,
+  steer and lean_x to straighten out a scrub before touching down.
+- Turns: rides the outside berm (banked: more lean, more speed), squares up for the jumps, plans its braking on
+  the grip it reads under the tyre and in the look-ahead (moisture x compound).
+- Cooling: cool_lean trim and the fan when the coolant climbs. Tear-offs when it can't see. Holds bent bars.
+- Setup: one fixed recipe per kind of ground at the gate (hard tyre dry / in the heat with an oversized radiator,
+  mud tyre + covers + mud kit + preload when wet). It never looks at the ruts or the bumps, and only pits
+  to fix a radiator leak that would run dry before the flag.
+"""
+ECU = {"torque_curve": [.55, .66, .77, .87, .94, .98, 1, 1, .96, .86],
+       "throttle_response": 0.65, "engine_braking": 0.4, "rev_limiter": 12800}
+STIFF0, LINE_IN, MARGIN, BRAKE = 0.55, 1.6, (0.93, 0.03), (0.78, 0.06)
+SAFE_JUMPS, ADAPT, TC, WET_TRIM, STANCE, PIT, ROOST, SHAKE = False, False, False, False, False, "leak", False, 0.0
+HEAT_PACKAGE, WET_PROTECTION, WET_VISION, WET_PRELOAD = "oversized_rad", "mesh_sleeves", "roll_off", 6.0
+COOL_ON, FAN_ON, TEAR_AT = 7.0, 14.0, 0.5
+WET_MARGIN = lambda gl: 1.0

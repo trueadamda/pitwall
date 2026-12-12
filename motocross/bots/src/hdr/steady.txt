@@ -1,0 +1,17 @@
+"""steady: a solid mid-pack rider. Clears the jumps it's sure of, never scrubs, leaves a margin everywhere.
+
+- Jumps: works out which take-off speeds land clean (same flight check as tuned, allowing for mud on the face),
+  then aims for the slow end of that window instead of the fast end, and never scrubs. No big air under a yellow.
+- Turns: rides 3 m in from the edge (on the inside part of the berm), at 87% of what it could carry on the grip
+  it reads (moisture x compound).
+- Air: keeps the bike matched to the landing slope.
+- Weather: sensible setup per conditions, cool_lean above ~108 C, wet_traction trim on wet ground, a tear-off
+  when the goggles are 40% dirty, and a pit stop only to fix a radiator leak that would run dry.
+"""
+ECU = {"torque_curve": [.55, .65, .75, .85, .92, .97, 1, 1, .95, .85],
+       "throttle_response": 0.6, "engine_braking": 0.4, "rev_limiter": 12500}
+STIFF0, LINE_IN, MARGIN, BRAKE = 0.55, 3.0, (0.85, 0.04), (0.68, 0.06)
+SAFE_JUMPS, ADAPT, TC, WET_TRIM, STANCE, PIT, ROOST, SHAKE = True, False, False, True, False, "leak", False, 0.0
+HEAT_PACKAGE, WET_PROTECTION, WET_VISION, WET_PRELOAD = "high_pressure_cap", "mesh_sleeves", "laminated_14", 6.0
+COOL_ON, FAN_ON, TEAR_AT = 7.0, 14.0, 0.4
+WET_MARGIN = lambda gl: 1.0
