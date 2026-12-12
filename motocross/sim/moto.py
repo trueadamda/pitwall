@@ -182,7 +182,9 @@ class Course:
             if f["peak"] < 0.7:
                 for m in range(int(f["start"] * 4), int(f["end"] * 4) + 1):
                     self.whoop[m % n] = True
-        self.berm_bank = [math.copysign(bb, k) if k else 0.0 for k in self.k]
+        bs = getattr(track, "bank_s", None)          # each turn's own berm: bowls steeper, off-cambers flat
+        self.berm_bank = [math.copysign(float(bs[i]) if bs is not None else bb, k) if k else 0.0
+                          for i, k in enumerate(self.k)]
         self.wn = track.wn
         self.rut = [[0.0] * NL for _ in range(self.wn)]
         self.bump = [[0.0] * NL for _ in range(self.wn)]
@@ -1749,5 +1751,8 @@ def track_info(track):
     return dict(name=track.name, length=float(track.length), step=0.25, outdoor=track.outdoor,
                 z=[round(float(x), 4) for x in track.z], kappa=[float(x) for x in track.kappa],
                 width=[round(float(x), 3) for x in track.width], sections=track.sections,
-                features=[dict(start=float(f["start"]), end=float(f["end"]), peak=float(f["peak"])) for f in track.features],
+                features=[dict(start=float(f["start"]), end=float(f["end"]), peak=float(f["peak"]),
+                               kind=f.get("kind", "custom"), lips=[float(x) for x in f.get("lips", [])])
+                          for f in track.features],
+                pit_lane=getattr(track, "pit_lane", None), start_pad=getattr(track, "start_pad", None),
                 berm_width=track.berm_w, berm_bank=track.berm_bank, wear_bins=17, wear_rows=track.wn)

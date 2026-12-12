@@ -1,10 +1,11 @@
 """Run a full outdoor motocross event (SPEC.md section 1) and write it for the viewer (section 3).
 
-  python -I run_event.py                          # 40 riders, 8 per style, 30:00 + 2 motos -> viewer/events/<id>/
+  python -I run_event.py                          # 24 entries qualify, the top 12 race two 30:00 + 2 motos -> viewer/events/<id>/
   python -I run_event.py --minutes 3 --id quick   # a short test event
   python -I run_event.py --riders 10 --minutes 5  # smaller grid (styles dealt round-robin)
   python -I run_event.py --solo tuned --laps 3    # one bot alone on the fresh track: lap times, crashes
   python -I run_event.py --weather storm          # clear | heat | rain | drying | storm | random (SPEC.md section 5)
+  python -I run_event.py --track 7                # a generated outdoor national (seed 7); default: national
 
 Run it at Idle priority (see SPEC house rules).
 """
@@ -66,7 +67,8 @@ def make_grid(n, styles):
 
 
 def solo(args):
-    track = trk.Track(trk.NATIONAL)
+    track = trk.make_track(args.track)
+    print("\n".join(track.describe()))
     course = moto.Course(track)
     course.wx = wx = Weather(args.weather, course.wn, course.NL, seed=args.seed, minutes=args.minutes)
     info = moto.track_info(track)
@@ -127,7 +129,8 @@ def run_moto(course, entries, mid, phase, args, log):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--riders", type=int, default=40)
+    ap.add_argument("--riders", "--entries", dest="riders", type=int, default=24)   # everyone qualifies
+    ap.add_argument("--grid", type=int, default=12)                                   # the top ones race the motos
     ap.add_argument("--minutes", type=float, default=30.0)
     ap.add_argument("--id")
     ap.add_argument("--styles", default=",".join(STYLES))
@@ -135,6 +138,7 @@ def main():
     ap.add_argument("--laps", type=int, default=2)
     ap.add_argument("--weather", default="clear")
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--track", default="national")   # national | <int seed>: a generated outdoor national
     a = ap.parse_args()
     if a.solo:
         return solo(a)
@@ -148,13 +152,15 @@ def main():
         print(msg, flush=True)
         logf.write(msg + "\n"); logf.flush()
 
-    track = trk.Track(trk.NATIONAL)
+    track = trk.make_track(a.track)
     course = moto.Course(track)
     course.wx = wx = Weather(a.weather, course.wn, course.NL, seed=a.seed, minutes=a.minutes)
     info = moto.track_info(track)
     grid = make_grid(a.riders, a.styles.split(","))
     log("event %s: %d riders, %.0f-minute motos, track %.0f m, weather %s (%.0f C)" % (
         eid, len(grid), a.minutes, track.length, wx.preset, wx.ambient))
+    for line in track.describe():
+        log(line)
     wx_ctx = lambda ph: wx.info(ph, 0.0, a.minutes * 60.0)
     entries = []
     for i, g in enumerate(grid):
@@ -182,13 +188,18 @@ def main():
         entries[i]["qual_pos"], entries[i]["best_lap_q"] = pos, r.best_lap
         entries[i]["qual_laps"], entries[i]["qual_crashes"] = list(r.lap_times), r.crashes
     log("qualifying done in %.0f s" % (time.time() - t0))
-    pick_gates(entries, order, "moto1", dict(qualifying=[dict(name=entries[i]["name"], best_lap=entries[i]["best_lap_q"])
-                                                          for i in order]))
+    everyone = entries
+    entries = [everyone[i] for i in order[:a.grid]]          # the fastest qualifiers race the motos
+    pick_gates(entries, list(range(len(entries))), "moto1",
+               dict(qualifying=[dict(name=everyone[i]["name"], best_lap=everyone[i]["best_lap_q"]) for i in order]))
     for pos, i in enumerate(order, 1):
-        e = entries[i]
+        e = everyone[i]
+        made = pos <= a.grid
         qual.append(dict(name=e["name"], bot=e["bot"], best_lap=None if e["best_lap_q"] is None else round(e["best_lap_q"], 2),
-                         laps=e["qual_laps"], crashes=e["qual_crashes"], order=pos, gate=e["gate"], setup=e["setup1"]))
-        log("  Q%-2d %-18s %-8s best %s  gate %d" % (pos, e["name"], e["bot"], qual[-1]["best_lap"], e["gate"]))
+                         laps=e["qual_laps"], crashes=e["qual_crashes"], order=pos, gate=e.get("gate") if made else None,
+                         qualified=made, setup=e["setup1"], color=e["color"], number=e["number"]))
+        log("  Q%-2d %-18s %-8s best %s  %s" % (pos, e["name"], e["bot"], qual[-1]["best_lap"],
+                                                "gate %d" % e["gate"] if made else "did not qualify"))
 
     # ---------------- moto 1
     for e in entries:
