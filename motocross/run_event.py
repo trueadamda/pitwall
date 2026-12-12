@@ -258,7 +258,7 @@ def main():
               motos=motos, points=table, wear_summary=dict(moto1_end=wear1, moto2_start=wear_after, moto2_end=course.summary()),
               minutes=a.minutes, sim_seconds=round(time.time() - t_start, 1),
               weather=dict(wx.describe(), rain_timeline=dict(moto1=race1.rain_timeline, moto2=race2.rain_timeline)),
-              pit_lane=dict(moto.PIT_LANE))
+              pit_lane=dict(course.pit_lane))
     with open(os.path.join(out_dir, "event.json"), "w") as f:
         json.dump(ev, f, separators=(",", ":"))
     log("\nOVERALL")

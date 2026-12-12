@@ -22,7 +22,9 @@ TAKEOFF_BACK_DEG = 55.0 # back side of a gap jump's take-off: steep and short (a
 RUNOUT_R = 24.0         # landings ease out on a big concave radius: long, forgiving if you overshoot a bit
 LIP_R = 0.2             # lip rounding radius (m): rounded, but still one crisp take-off point at 0.25 m sampling
 # (lips are also placed on a sample point: the bots find lips as one sharp drop in slope between samples)
-PIT_LANE = dict(entry=15.0, box=60.0, exit=115.0, side="right")   # SPEC section 9 (offset added per track)
+# SPEC sections 9 / 17: the mechanics area off the right of the start straight, scaled with the 300-450 m straight
+# (offset added per track). track.pit_lane is authoritative.
+PIT_LANE = dict(entry=30.0, box=140.0, exit=260.0, side="right")
 START_PAD = (0.0, 12.0)
 
 
@@ -122,18 +124,19 @@ def _combine(kind, parts, lips, **extra):
 # Each returns a dict: kind, x / z (profile in metres from the start of its straight), lips (x of each lip).
 # On the ground the bike follows the surface until it drops away faster than a ballistic arc: at a lip.
 
-def tabletop(at, face=7.0, h=1.6, top=8.0, land=7.0, theta=None, phi=None):
+def tabletop(at, face=7.0, h=1.6, top=8.0, land=7.0, theta=None, phi=None, r_knuckle=3.5, r_out=RUNOUT_R):
     """Face to a rounded lip, a flat deck with rounded edges, landing slope and run-out."""
     p = _Pen(at)
     lip = _face(p, h, theta, face)
     p.arc(0.0, LIP_R)                                   # rounded lip into the deck
     p.line(top)
     phi = math.radians(phi) if phi else min(math.radians(24), max(math.radians(15), 1.15 * math.atan(h / land)))
-    _down(p, 0.0, phi, 3.5, RUNOUT_R)                   # knuckle, landing, long concave run-out
+    _down(p, 0.0, phi, r_knuckle, r_out)                # knuckle, landing, long concave run-out
     return _combine("tabletop", [p.arrays()], [lip], h=h, top=top)
 
 
-def double(at, face=7.0, h=2.2, gap=14.0, land_h=None, land=9.0, theta=None, phi=None, kind=None):
+def double(at, face=7.0, h=2.2, gap=14.0, land_h=None, land=9.0, theta=None, phi=None, kind=None,
+           r_knuckle=3.5, r_out=RUNOUT_R):
     """Take-off, a trough, then the landing hill: steep gap side, convex knuckle, landing slope, run-out.
     gap = lip to the landing crest. 19 m and up is a triple."""
     land_h = h - 0.2 if land_h is None else land_h
@@ -142,18 +145,18 @@ def double(at, face=7.0, h=2.2, gap=14.0, land_h=None, land=9.0, theta=None, phi
     _down(p, 0.0, math.radians(TAKEOFF_BACK_DEG), LIP_R, 1.2)   # rounded lip, steep backside, trough floor
     phi = math.radians(phi) if phi else min(math.radians(24), max(math.radians(16), 1.1 * math.atan(land_h / land)))
     q = _Pen(0.0)
-    crest = _up(q, land_h, math.radians(36), 2.5, 3.5, -phi)
-    _down(q, 0.0, phi, 0.0, RUNOUT_R)
+    crest = _up(q, land_h, math.radians(36), 2.5, r_knuckle, -phi)
+    _down(q, 0.0, phi, 0.0, r_out)
     lx, lz = q.arrays()
     kind = kind or ("triple" if gap >= 19 else "double")
     return _combine(kind, [p.arrays(), (lx + lip + gap - crest, lz)], [lip], h=h, gap=gap)
 
 
-def triple(at, face=None, h=2.8, gap=21.0, land_h=None, land=10.0, theta=29.0, phi=None):
-    return double(at, face, h, gap, land_h, land, theta, phi, kind="triple")
+def triple(at, face=None, h=2.8, gap=21.0, land_h=None, land=10.0, theta=29.0, phi=None, r_knuckle=3.5, r_out=RUNOUT_R):
+    return double(at, face, h, gap, land_h, land, theta, phi, kind="triple", r_knuckle=r_knuckle, r_out=r_out)
 
 
-def bumps(at, n, h=1.2, width=8.0, spacing=12.0, theta=26.0, heights=None):
+def bumps(at, n, h=1.2, width=8.0, spacing=12.0, theta=26.0, heights=None, r_out=5.0):
     """Rhythm lane: n peaked bumps (face, rounded lip, landable backside). Single, double or triple them."""
     parts, lips = [], []
     spacing = round(spacing / STEP) * STEP
@@ -161,7 +164,7 @@ def bumps(at, n, h=1.2, width=8.0, spacing=12.0, theta=26.0, heights=None):
         hh = heights[i] if heights else h
         p = _Pen(0.0)
         lip = _face(p, hh, theta, width * 0.55)
-        _down(p, 0.0, math.radians(24), LIP_R, 5.0)
+        _down(p, 0.0, math.radians(24), LIP_R, r_out)
         x, z = p.arrays()
         dx = at + i * spacing + width * 0.55 - lip     # every lip the same distance from the first: all on samples
         lips.append(lip + dx)
@@ -196,26 +199,26 @@ def rough(at, length=35.0, amp=0.18, seed=0):
     return dict(kind="rough", x=at + xs, z=z, lips=[], h=amp, length=length)
 
 
-def step_up(at, face=5.0, h=2.0, gap=7.0, top_h=2.6, top=12.0, down=10.0, theta=None):
+def step_up(at, face=5.0, h=2.0, gap=7.0, top_h=2.6, top=12.0, down=10.0, theta=None, r_edge=1.5, r_roll=6.0):
     """Take-off, a short gap, landing on top of a higher deck (rounded edge), then a rounded roll-down."""
     p = _Pen(at)
     lip = _face(p, h, theta, face)
     _down(p, 0.6, math.radians(TAKEOFF_BACK_DEG), LIP_R, 1.0)   # the gap of a step-up is part filled
     p.line(max(0.0, lip + gap - p.x))
     q = _Pen(0.0, 0.6)
-    edge = _up(q, top_h, math.radians(40), 2.0, 1.5, 0.0)
+    edge = _up(q, top_h, math.radians(40), 2.0, r_edge, 0.0)
     q.line(top)
     phi = min(math.radians(22), max(math.radians(12), math.atan(top_h / down)))
-    _down(q, 0.0, phi, 6.0, 10.0)
+    _down(q, 0.0, phi, r_roll, max(10.0, 1.6 * r_roll))
     lx, lz = q.arrays()
     return _combine("step_up", [p.arrays(), (lx + lip + gap - edge, lz)], [lip], h=h, top_h=top_h, gap=gap)
 
 
-def step_down(at, H=2.6, deck=5.0, kick=0.35, phi=18.0, theta=14.0, gap=None, land_h=None):
+def step_down(at, H=2.6, deck=5.0, kick=0.35, phi=18.0, theta=14.0, gap=None, land_h=None, r_ramp=35.0, r_out=RUNOUT_R):
     """A long smooth ramp up onto a plateau, a little kicker on its far edge, and a long landing slope straight
     down off it (no trough: rolled slowly it drops onto the top of the landing, jumped it lands far down it)."""
     p = _Pen(at)
-    a, R = math.radians(10), 35.0
+    a, R = math.radians(10), r_ramp
     p.arc(a, R)
     p.line_to(H - R * (1 - math.cos(a)))
     p.arc(0.0, R)
@@ -224,7 +227,7 @@ def step_down(at, H=2.6, deck=5.0, kick=0.35, phi=18.0, theta=14.0, gap=None, la
     phr = math.radians(phi)
     p.arc(-phr, LIP_R)
     land0 = p.x
-    _down(p, 0.0, phr, 0.0, RUNOUT_R)              # the landing slope and a long concave run-out
+    _down(p, 0.0, phr, 0.0, r_out)                 # the landing slope and a long concave run-out
     return _combine("step_down", [p.arrays()], [lip], h=H + kick, gap=round(0.6 * (p.x - land0), 1))
 
 
@@ -246,31 +249,41 @@ STADIUM = dict(
         ("T", 90, 10.0, "Turn 5"),
     ])
 
-NATIONAL = dict(
-    name="Pitwall National", outdoor=True, straight_w=12.0, turn_w=16.0, berm_w=4.0, berm_bank=25,
-    funnel=(42.0, 120.0),   # start straight: 42 m wide at the gate, down to the track width 120 m on
+_BIGN = dict(r_knuckle=6.0, r_out=42.0)   # big-jump landings (same as the generator's)
+
+NATIONAL = dict(   # the fixed layout, SPEC 17 scale: same corners and jumps as the original 1.9 km layout, ~2.1x
+    name="Pitwall National", outdoor=True, straight_w=16.0, turn_w=21.0, berm_w=4.5, berm_bank=25,
+    funnel=(42.0, 200.0),   # start straight: 42 m wide at the gate, down to the track width 200 m on
     # hills over the whole lap: (centre s as a fraction of the lap, half-width m, height m)
-    hills=[(0.13, 60, 5.0), (0.30, 50, 8.0), (0.52, 70, 6.0), (0.70, 60, -3.0), (0.93, 55, 9.0)],
+    hills=[(0.15, 130, 8.0), (0.30, 110, 13.0), (0.52, 150, 10.0), (0.70, 130, -5.0), (0.90, 120, 14.0)],
     segments=[   # clockwise
-        ("S", 250.0, [tabletop(185, face=7, h=1.5, top=10, land=8)], "Start straight"),
-        ("T", 180, 26.0, "Turn 1"),
-        ("S", 130.0, [double(40, face=7, h=2.6, gap=18, land_h=2.4, land=10)], "Back straight double"),
-        ("T", -90, 32.0, "Sweeper"),
-        ("S", 110.0, [step_up(40)], "Step-up hill"),
-        ("T", -90, 16.0, "Turn 3"),
-        ("S", None, [double(35, face=7, h=2.8, gap=21, land_h=2.6, land=11), whoops(130, 9)], "Triple and whoops"),
-        ("T", -90, 20.0, "Turn 4"),
-        ("S", 330.0, [bumps(20, 5, h=1.3), tabletop(130, face=7, h=1.8, top=12, land=9),
-                      double(230, face=7, h=2.4, gap=16, land_h=2.2, land=10)], "Rhythm lane"),
-        ("T", -90, 17.0, "Turn 5"),
-        ("S", 170.0, [double(40, face=6, h=2.2, gap=14, land_h=2.0, land=9)], "Downhill double"),
-        ("T", 40, 30.0, "Esses"),
-        ("T", -40, 30.0, "Esses"),
-        ("S", 170.0, [tabletop(30, face=8, h=2.4, top=16, land=10), double(100, face=7, h=2.6, gap=18, land_h=2.4, land=10)],
+        ("S", 440.0, [tabletop(310, None, h=2.2, top=22, theta=23, phi=18, **_BIGN)], "Start straight"),
+        ("T", 180, 28.0, "Turn 1"),
+        ("S", 260.0, [double(85, None, h=3.2, gap=26, land_h=3.0, theta=25, phi=20, kind="double", **_BIGN)],
+         "Back straight double"),
+        ("T", -90, 60.0, "Sweeper"),
+        ("S", 300.0, [step_up(95, None, h=2.4, gap=10, top_h=3.5, top=20, down=18, theta=27, r_edge=2.5, r_roll=10.0)],
+         "Step-up hill"),
+        ("T", -90, 18.0, "Turn 3"),
+        ("S", None, [triple(90, h=3.5, gap=31, land_h=3.3, theta=24, phi=20, **_BIGN),
+                     whoops(250, 20, h=0.6, spacing=4.0), roller(400, n=2, h=0.65, length=30)],
+         "Triple and whoops"),
+        ("T", -90, 32.0, "Turn 4"),
+        ("S", 680.0, [bumps(45, 6, h=1.6, width=12, spacing=17, theta=25, r_out=8.0),
+                      tabletop(270, None, h=2.6, top=26, theta=23, phi=19, **_BIGN),
+                      double(470, None, h=3.0, gap=23, land_h=2.8, theta=26, phi=20, kind="double", **_BIGN)],
+         "Rhythm lane"),
+        ("T", -90, 20.0, "Turn 5"),
+        ("S", 300.0, [double(85, None, h=2.8, gap=21, land_h=2.6, theta=25, phi=19, kind="double", **_BIGN)],
+         "Downhill double"),
+        ("T", 40, 55.0, "Esses"),
+        ("T", -40, 55.0, "Esses"),
+        ("S", 340.0, [tabletop(60, None, h=2.8, top=28, theta=23, phi=19, **_BIGN),
+                      double(200, None, h=3.2, gap=26, land_h=3.0, theta=25, phi=20, kind="double", **_BIGN)],
          "Finish straight"),
-        ("T", -90, 18.0, "Turn 7"),
+        ("T", -90, 35.0, "Turn 7"),
         ("S", None, [], "Hill climb"),
-        ("T", -90, 22.0, "Turn 8"),
+        ("T", -90, 45.0, "Turn 8"),
     ])
 
 
@@ -372,15 +385,17 @@ class Track:
             self.z_hills += h * np.exp(-0.5 * (ds / (w / 2)) ** 2)
         z += self.z_hills
         # blend the width between straights and turns so the edges don't step
-        taper = 14.0
+        taper = 20.0
         kern = np.ones(int(taper / STEP)) / int(taper / STEP)
         width = np.convolve(np.concatenate([width[-len(kern):], width, width[:len(kern)]]), kern, "same")[len(kern):-len(kern)]
         if spec["funnel"]:   # the start straight: wide enough for the whole gate, funnelling into the track
-            w0, fl = spec["funnel"]
+            w0, fl = spec["funnel"][:2]
             m = s < fl
             width[m] = np.maximum(width[m], w0 + (width[m] - w0) * (s[m] / fl) ** 1.5)
-            tail = s > self.length - 8
-            width[tail] = np.maximum(width[tail], w0 * ((s[tail] - (self.length - 8)) / 8) + width[tail] * (1 - (s[tail] - (self.length - 8)) / 8))
+            tl = 12.0                        # the finish straight opens up into the gate area over its last metres
+            tail = s > self.length - tl
+            u = (s[tail] - (self.length - tl)) / tl
+            width[tail] = np.maximum(width[tail], w0 * u + width[tail] * (1 - u))
         self.z, self.kappa, self.width, self.seg_id = z, kappa, width, seg_id
         # per-sample bank of each turn's berm (rad, unsigned): bowl berms steeper, off-cambers flat (moto.Course and
         # bank(), which feeds the bots' "berm", both use it)
@@ -474,6 +489,7 @@ class Track:
                     x=np.round(self.x[::k], 2).tolist(), y=np.round(self.y[::k], 2).tolist(),
                     z=np.round(self.z[::k], 2).tolist(), heading=np.round(self.heading[::k], 4).tolist(),
                     width=np.round(self.width[::k], 2).tolist(), kappa=np.round(self.kappa[::k], 4).tolist(),
+                    bank=np.round(self.bank_s[::k], 4).tolist(),
                     sections=self.sections, features=self.features, berm_width=self.berm_w, berm_bank=self.berm_bank,
                     wear_bins=NL, wear_rows=self.wn, pit_lane=dict(self.pit_lane), start_pad=list(self.start_pad),
                     finish_s=self.finish_s)
@@ -503,45 +519,50 @@ NAME_A = ["Red", "Pine", "Iron", "Copper", "Dust", "Stone", "Thunder", "Cedar", 
 NAME_B = ["Valley", "Hollow", "Ridge", "Creek", "Hills", "Canyon", "Flats", "Bluff", "Run", "Park", "Mountain",
           "Springs", "Point", "Farms", "Basin"]
 
-# turn kinds: (min deg, max deg, min radius, max radius)
-_TURNS = {"hairpin": (160, 180, 10.0, 14.0), "tight": (80, 125, 13.0, 20.0),
-          "sweeper": (50, 95, 26.0, 45.0), "kink": (25, 45, 40.0, 65.0)}
+# turn kinds: (min deg, max deg, min radius, max radius). SPEC 17: radii mostly 25-80 m, a couple of 15-20 m hairpins
+_TURNS = {"hairpin": (160, 180, 15.0, 20.0), "tight": (75, 125, 25.0, 38.0),
+          "sweeper": (45, 100, 40.0, 80.0), "kink": (25, 45, 55.0, 85.0)}
+HAIRPIN_R = 22.0        # turns tighter than this count as hairpins (1-2 per lap)
 # per feature kind: (run-up from the turn exit, run-out before the next turn, gap after it before another feature)
-_ROOM = {"triple": (42, 28, 20), "double": (32, 26, 18), "tabletop": (24, 24, 16), "step_up": (40, 24, 16),
-         "step_down": (24, 26, 18), "rhythm": (20, 22, 14), "whoops": (16, 18, 12), "roller": (12, 15, 10),
-         "rough": (6, 15, 8)}
+_ROOM = {"triple": (85, 45, 40), "double": (70, 40, 34), "tabletop": (60, 40, 30), "step_up": (75, 40, 30),
+         "step_down": (55, 45, 32), "rhythm": (45, 35, 26), "whoops": (35, 30, 22), "roller": (25, 25, 18),
+         "rough": (12, 25, 16)}
 _WORDS = {"triple": "triple", "double": "double", "tabletop": "tabletop", "step_up": "step-up", "step_down": "step-down",
           "rhythm": "rhythm lane", "whoops": "whoops", "roller": "rollers", "rough": "sand chop"}
+_BIG = dict(r_knuckle=6.0, r_out=42.0)   # big-jump landings: rounder knuckle, long run-out for 20-30 m/s
 
 
 def _rand_feature(kind, rng, at=0.0):
+    """One feature sized for 20-30 m/s approaches (SPEC 17)."""
     u = rng.uniform
     if kind == "triple":
-        h = u(2.4, 3.0)
-        return triple(at, h=h, gap=u(20, 24), land_h=h - u(0.1, 0.3), theta=u(27, 30), phi=u(18, 22))
+        h = u(3.0, 3.8)
+        return triple(at, h=h, gap=u(25, 35), land_h=h - u(0.1, 0.4), theta=u(22, 27), phi=u(18, 22), **_BIG)
     if kind == "double":
-        h = u(1.9, 2.6)
-        return double(at, None, h=h, gap=u(12, 17), land_h=h - u(0.1, 0.3), theta=u(25, 30), phi=u(17, 22))
+        h = u(2.5, 3.3)
+        return double(at, None, h=h, gap=u(18, 28), land_h=h - u(0.1, 0.4), theta=u(23, 28), phi=u(17, 22), kind="double", **_BIG)
     if kind == "tabletop":
-        return tabletop(at, None, h=u(1.4, 2.3), top=u(8, 15), theta=u(24, 29), phi=u(16, 21))
+        return tabletop(at, None, h=u(2.0, 3.0), top=u(20, 30), theta=u(21, 26), phi=u(16, 21), **_BIG)
     if kind == "step_up":
-        h = u(1.6, 2.1)
-        return step_up(at, None, h=h, gap=u(6, 8.5), top_h=h + u(0.6, 1.0), top=u(10, 16), down=u(10, 14), theta=u(26, 30))
+        h = u(2.0, 2.6)
+        return step_up(at, None, h=h, gap=u(9, 12), top_h=h + u(0.8, 1.3), top=u(16, 24), down=u(16, 22),
+                       theta=u(25, 29), r_edge=2.5, r_roll=10.0)
     if kind == "step_down":
-        return step_down(at, H=u(2.3, 2.9), deck=u(4, 7), kick=u(0.3, 0.45), phi=u(16, 19), theta=u(12, 16))
+        return step_down(at, H=u(3.0, 4.0), deck=u(6, 10), kick=u(0.4, 0.6), phi=u(15, 18), theta=u(12, 16),
+                         r_ramp=55.0, r_out=42.0)
     if kind == "rhythm":
         n = int(rng.integers(4, 8))
-        h = u(1.0, 1.4)
-        return bumps(at, n, h=h, width=u(8.0, 9.0), spacing=u(10.5, 12.5), theta=u(24, 28),
-                     heights=[h * u(0.9, 1.1) for _ in range(n)])
+        h = u(1.3, 1.8)
+        return bumps(at, n, h=h, width=u(11.0, 13.0), spacing=u(15.0, 19.0), theta=u(22, 27),
+                     heights=[h * u(0.9, 1.1) for _ in range(n)], r_out=8.0)
     if kind == "whoops":
-        n = int(rng.integers(8, 15))
-        h = u(0.45, 0.6)
-        return whoops(at, n, h=h, spacing=u(2.6, 3.2), heights=[min(0.66, h * u(0.85, 1.12)) for _ in range(n)])
+        n = int(rng.integers(16, 27))
+        h = u(0.48, 0.62)       # keep peaks < 0.7 m: moto.Course treats lower features as whoops (soaked)
+        return whoops(at, n, h=h, spacing=u(3.6, 4.6), heights=[min(0.68, h * u(0.85, 1.12)) for _ in range(n)])
     if kind == "roller":
-        return roller(at, n=int(rng.integers(2, 4)), h=u(0.55, 0.68), length=u(18, 22))
+        return roller(at, n=int(rng.integers(2, 4)), h=u(0.58, 0.68), length=u(26, 34))
     if kind == "rough":
-        return rough(at, length=u(25, 45), amp=u(0.15, 0.22), seed=int(rng.integers(1 << 30)))
+        return rough(at, length=u(45, 85), amp=u(0.15, 0.22), seed=int(rng.integers(1 << 30)))
     raise ValueError(kind)
 
 
@@ -556,37 +577,39 @@ def _layout(rng):
     """Turn and straight sequence for a closed loop (two straights solved for closure). None if unlucky."""
     d = 1 if rng.random() < 0.5 else -1             # +1: counter-clockwise lap, mostly lefts
     a1 = float(rng.choice([90, 110, 135, 160, 180], p=[0.25, 0.15, 0.15, 0.15, 0.30]))
-    turns = [(a1, rng.uniform(15, 22) if a1 >= 150 else rng.uniform(14, 20), "t1")]
-    nt = int(rng.integers(8, 12))
+    turns = [(a1, rng.uniform(24, 32) if a1 >= 150 else rng.uniform(28, 40), "t1")]
+    nt = int(rng.integers(9, 13))
     while len(turns) < nt:
-        if rng.random() < 0.14:                      # esses: a left-right (or right-left) pair
+        if rng.random() < 0.12:                      # esses: a left-right (or right-left) pair
             a = rng.uniform(30, 50) * (1 if rng.random() < 0.5 else -1)
-            r = rng.uniform(24, 34)
+            r = rng.uniform(42, 60)
             turns += [(a, r, "esses"), (-a, r, "esses2")]
             continue
-        kind = rng.choice(list(_TURNS), p=[0.26, 0.36, 0.24, 0.14])
+        kind = rng.choice(list(_TURNS), p=[0.14, 0.38, 0.32, 0.16])
         lo, hi, rlo, rhi = _TURNS[kind]
         sgn = d if rng.random() < 0.74 else -d
         turns.append((sgn * rng.uniform(lo, hi), rng.uniform(rlo, rhi), kind))
     last = d * 360 - sum(t[0] for t in turns)
     if not 35 <= abs(last) <= 180:
         return None
-    kind = "hairpin" if abs(last) >= 160 else "tight" if abs(last) >= 80 else "sweeper"
+    kind = "hairpin" if abs(last) >= 160 else "tight" if abs(last) >= 75 else "sweeper"
     lo, hi, rlo, rhi = _TURNS[kind]
     turns.append((last, rng.uniform(rlo, rhi), kind))
+    if not 1 <= sum(1 for t in turns if t[1] < HAIRPIN_R) <= 2:    # a couple of hairpins, no more
+        return None
     # straights: after each turn (the one after the last turn is the finish straight into the gate)
-    L0 = rng.uniform(175, 250)
+    L0 = rng.uniform(300, 450)
     segs = [["S", L0, "start"]]
     for j, (a, r, kind) in enumerate(turns):
         segs.append(["T", a, r, kind])
         if j == len(turns) - 1:
-            segs.append(["S", rng.uniform(25, 45), "finish"])
+            segs.append(["S", rng.uniform(50, 90), "finish"])
         elif kind == "esses":
-            segs.append(["S", rng.uniform(6, 16), "esses"])
+            segs.append(["S", rng.uniform(12, 30), "esses"])
         else:
             u = rng.random()
-            segs.append(["S", rng.uniform(35, 70) if u < 0.25 else rng.uniform(80, 150) if u < 0.65
-                         else rng.uniform(160, 280), "mid"])
+            segs.append(["S", rng.uniform(150, 220) if u < 0.3 else rng.uniform(220, 320) if u < 0.75
+                         else rng.uniform(320, 400), "mid"])
     # pick two middle straights at a good angle to each other to absorb the closure
     h, heads = 0.0, []
     for i, sg in enumerate(segs):
@@ -605,14 +628,14 @@ def _layout(rng):
         tup = _solve(tup)
     except (ValueError, np.linalg.LinAlgError):
         return None
-    if any(sg[0] == "S" and sg[3] == "mid" and not 40 <= sg[1] <= 330 for sg in tup):
+    if any(sg[0] == "S" and sg[3] == "mid" and not 130 <= sg[1] <= 450 for sg in tup):
         return None
-    # room to cross the track between turns: into a tight turn the other way the rider needs ~85 m to get from
-    # the outside of the last exit to the outside of the next entry
+    # room to cross the track between turns: into a tight turn the other way the rider needs a long straight to
+    # get from the outside of the last exit to the outside of the next entry (and to brake from top speed)
     for i in range(2, len(tup) - 1):
         sg, ta, tb = tup[i], tup[i - 1], tup[i + 1]
         if sg[0] == "S" and ta[0] == "T" and tb[0] == "T" and sg[3] == "mid":
-            if (ta[1] > 0) != (tb[1] > 0) and tb[2] < 22 and sg[1] < 85:
+            if (ta[1] > 0) != (tb[1] > 0) and tb[2] < 45 and sg[1] < 170:
                 return None
     return tup
 
@@ -640,33 +663,42 @@ def _centreline(tup, every=2.0):
     return np.array(out), s0, math.hypot(px, py)
 
 
-def _clear(pts, length, straight_w, turn_w):
-    """No two bits of track (far apart along the lap) closer than their half widths + 6 m. The start straight
-    counts its funnel and the mechanics area on its right."""
+START_AREA = (PIT_LANE["exit"] + 15.0, 29.0)   # start straight up to here: funnel + mechanics area, half width 29 m
+
+
+def _clear(pts, length, straight_w, turn_w, margin=8.0, near=150.0):
+    """No two bits of track (more than `near` m apart along the lap) closer than their half widths + margin. The
+    start straight counts its funnel and the mechanics area on its right, the finish its widening into the gate."""
     s, x, y, kind = pts[:, 0], pts[:, 1], pts[:, 2], pts[:, 3]
     hw = np.where(kind > 0, turn_w / 2, straight_w / 2)
-    hw = np.where(s < 130, np.maximum(hw, 21.0 + 8.0), hw)
-    D = np.hypot(x[:, None] - x[None, :], y[:, None] - y[None, :])
-    sep = np.abs(s[:, None] - s[None, :])
+    hw = np.where(s < START_AREA[0], np.maximum(hw, START_AREA[1]), hw)
+    hw = np.where(s > length - 15, np.maximum(hw, 21.0), hw)
+    x32, y32 = x.astype(np.float32), y.astype(np.float32)
+    D = np.hypot(x32[:, None] - x32[None, :], y32[:, None] - y32[None, :])
+    sep = np.abs(s[:, None] - s[None, :]).astype(np.float32)
     sep = np.minimum(sep, length - sep)
-    far = sep > 70.0
-    need = hw[:, None] + hw[None, :] + 6.0
-    return not (far & (D < need)).any()
+    need = (hw[:, None] + hw[None, :] + margin).astype(np.float32)
+    return not ((sep > near) & (D < need)).any()
 
 
-def generate(seed, max_tries=20000):
-    """A seeded outdoor national: a closed loop of 1.6-2.2 km with a long start straight (gate at s = 0, flat start
-    pad, mechanics area on the right from 15 to 115 m, Turn 1 a left), varied turns, a big triple, a step-up or
-    step-down, a rhythm lane, whoops, tabletops, doubles, sandy chop, and real hills. Returns a Track spec."""
+def generate(seed, max_tries=40000):
+    """A seeded outdoor national (SPEC 16-17): a closed loop of 3.5-5 km with a 300-450 m start straight (gate at
+    s = 0, flat start pad, mechanics area on the right from 30 to 260 m, Turn 1 a left), turns of mostly 25-80 m
+    with one or two 15-20 m hairpins, long sweepers and 150-400 m straights, big triples (25-35 m), doubles,
+    tabletops with 20-30 m decks, a step-up or step-down, a rhythm lane, long whoops, sandy chop and big hills.
+    Returns a Track spec."""
     seed = int(seed)
     rng = np.random.default_rng(seed)
-    straight_w, turn_w = float(rng.uniform(11.0, 13.0)), float(rng.uniform(14.5, 17.0))
+    straight_w, turn_w = float(rng.uniform(14.0, 17.5)), float(rng.uniform(18.5, 22.0))
     for _ in range(max_tries):
         tup = _layout(rng)
         if tup is None:
             continue
-        pts, length, err = _centreline(tup)
-        if not 1600 <= length <= 2200 or err > 1e-6:
+        L_est = sum(sg[1] if sg[0] == "S" else abs(math.radians(sg[1])) * sg[2] for sg in tup)
+        if not 3500 <= L_est <= 5000:
+            continue
+        pts, length, err = _centreline(tup, every=3.0)
+        if err > 1e-6:
             continue
         if not _clear(pts, length, straight_w, turn_w):
             continue
@@ -679,7 +711,7 @@ def generate(seed, max_tries=20000):
         L = sg[1] if sg[0] == "S" else abs(math.radians(sg[1])) * sg[2]
         starts.append((s0, L))
         s0 += L
-    # ---- hills: one big hill (a long climb and a steep drop), a dip, a couple of medium rises; start area flat
+    # ---- hills: one big hill (a long climb and a steep drop), a valley, a few medium rises; start area flat
     sgrid = np.arange(0, length, 1.0)
 
     def field(hl):
@@ -688,18 +720,19 @@ def generate(seed, max_tries=20000):
             ds = (sgrid - c + length / 2) % length - length / 2
             z += h * np.exp(-0.5 * (ds / (hw_ / 2)) ** 2)
         return z
-    for _ in range(500):
-        hl = [(rng.uniform(260, length - 160), rng.uniform(50, 75), rng.uniform(8.0, 11.0)),
-              (rng.uniform(200, length - 120), rng.uniform(50, 80), -rng.uniform(2.5, 4.0))]
-        for _k in range(int(rng.integers(2, 4))):
-            hl.append((rng.uniform(200, length - 120), rng.uniform(40, 70), rng.uniform(3.0, 6.5)))
+    flat_to = min(tup[0][1], START_AREA[0] + 40)
+    for _ in range(800):
+        hl = [(rng.uniform(flat_to + 250, length - 300), rng.uniform(110, 160), rng.uniform(13.0, 18.0)),
+              (rng.uniform(flat_to + 150, length - 250), rng.uniform(110, 170), -rng.uniform(4.0, 7.0))]
+        for _k in range(int(rng.integers(3, 6))):
+            hl.append((rng.uniform(flat_to + 150, length - 250), rng.uniform(80, 140), rng.uniform(4.0, 9.0)))
         z = field(hl)
         sl = np.gradient(z)
-        start_area = (sgrid < 140) | (sgrid > length - 40)
-        steep_turn = any(np.abs(sl[int(max(0, a0 - 15)):int(a0 + L0) + 1]).max() > 0.14
-                         for sg_, (a0, L0) in zip(tup, starts) if sg_[0] == "T" and sg_[2] < 40)
+        start_area = (sgrid < flat_to) | (sgrid > length - 60)
+        steep_turn = any(np.abs(sl[int(max(0, a0 - 25)):int(a0 + L0) + 1]).max() > 0.14
+                         for sg_, (a0, L0) in zip(tup, starts) if sg_[0] == "T" and sg_[2] < 45)
         if np.abs(z[start_area]).max() < 0.35 and np.abs(sl[start_area]).max() < 0.02 and np.abs(sl).max() < 0.24 \
-                and z.max() - z.min() > 8.0 and not steep_turn:
+                and z.max() - z.min() > 14.0 and not steep_turn:
             break
     hz = lambda a: float(np.interp(a % length, sgrid, z))
     # ---- turns: style, width, bank; and labels
@@ -725,6 +758,8 @@ def generate(seed, max_tries=20000):
                     opts.update(style="off-camber", bank=8.0)
                 else:
                     opts["style"] = {"hairpin": "hairpin", "sweeper": "sweeper", "kink": "kink"}.get(kind, "")
+                if r >= 55 and opts.get("style") != "off-camber":
+                    opts["width"] = turn_w - 1.5          # fast sweepers: a little narrower than the slow corners
                 if opts["style"]:
                     label += " " + opts["style"]
             segs.append(("T", ang, r, label, opts))
@@ -746,8 +781,8 @@ def generate(seed, max_tries=20000):
         at = up if not pl else max(up, pl[-1][1] + max(_gap, _ROOM[pl[-1][2]][2]))
         if kind in ("triple", "double", "tabletop", "step_up", "step_down"):
             # landing fast: room to brake for the turn at the end (more for a tight one, or downhill)
-            out += 28 if sg[5] < 15 else 18 if sg[5] < 20 else 8 if sg[5] < 30 else 0
-            out += 10 if slope_of(sg, at + flen, sg[1]) < -0.05 else 0
+            out += 45 if sg[5] < HAIRPIN_R else 30 if sg[5] < 35 else 15 if sg[5] < 50 else 0
+            out += 15 if slope_of(sg, at + flen, sg[1]) < -0.05 else 0
         if at + flen > sg[1] - out:
             return False
         hs = slope_of(sg, at, at + flen)
@@ -758,15 +793,16 @@ def generate(seed, max_tries=20000):
         if kind == "step_up" and hs < -0.08:
             return False
         if kind in ("triple", "double", "tabletop", "step_down"):   # the landing must still point downhill
-            land = f["x"][-1] - f["x"][0] - 6.0
-            if slope_of(sg, at + land - 6, at + land) > 0.18:
+            land = f["x"][-1] - f["x"][0] - 10.0
+            if slope_of(sg, at + land - 10, at + land) > 0.18:
                 return False
         pl.append((at, at + flen, kind, _shift(f, at - f["x"][0])))
         return True
 
-    must = ["triple", "rhythm", "whoops", "step_up" if rng.random() < 0.6 else "step_down", "double", "tabletop"]
+    must = ["triple", "rhythm", "whoops", "step_up" if rng.random() < 0.6 else "step_down", "double", "tabletop",
+            "triple" if rng.random() < 0.5 else "double"]
     for kind in must:
-        order = sorted(mids, key=lambda sg: -sg[1] + rng.uniform(0, 60))
+        order = sorted(mids, key=lambda sg: -sg[1] + rng.uniform(0, 120))
         if kind == "step_up":
             order.sort(key=lambda sg: -slope_of(sg, 0, sg[1]))
         if kind == "step_down":
@@ -778,10 +814,10 @@ def generate(seed, max_tries=20000):
                 break
     pool = ["double", "tabletop", "double", "roller", "rough", "tabletop", "rhythm", "whoops", "triple", "step_up"]
     count = {k: sum(1 for sg in mids for p in room[id(sg)] if p[2] == k) for k in _ROOM}
-    caps = dict(rough=1, whoops=2, triple=2, step_up=1, step_down=1, rhythm=2, roller=2)
+    caps = dict(rough=1, whoops=2, triple=3, step_up=1, step_down=1, rhythm=2, roller=2)
     for sg in sorted(mids, key=lambda _sg: rng.random()):
-        for _try in range(4):
-            if len(room[id(sg)]) >= 3:
+        for _try in range(5):
+            if len(room[id(sg)]) >= 4:
                 break
             kind = pool[int(rng.integers(len(pool)))]
             if count[kind] >= caps.get(kind, 9):
@@ -795,8 +831,8 @@ def generate(seed, max_tries=20000):
         kind = "tabletop" if rng.random() < 0.6 else "roller"
         f = _rand_feature(kind, rng)
         flen = f["x"][-1] - f["x"][0]
-        at = max(150.0, st[1] - 45.0 - flen)
-        if at + flen <= st[1] - 40:
+        at = max(START_AREA[0] + 30, st[1] - 90.0 - flen)
+        if at + flen <= st[1] - 80:
             start_feats.append(_shift(f, at - f["x"][0]))
     # ---- straight labels
     used = {}
@@ -834,7 +870,7 @@ def generate(seed, max_tries=20000):
         out.append(("S", sg[1], [p[3] for p in pl], label))
     name = "%s %s National" % (NAME_A[int(rng.integers(len(NAME_A)))], NAME_B[int(rng.integers(len(NAME_B)))])
     return dict(name=name, seed=seed, outdoor=True, straight_w=round(straight_w, 2), turn_w=round(turn_w, 2),
-                berm_w=4.0, berm_bank=25, funnel=(42.0, 120.0),
+                berm_w=4.5, berm_bank=25, funnel=(42.0, 200.0),
                 hills=[(c / length, w, h) for c, w, h in hl], segments=out)
 
 

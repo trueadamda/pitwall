@@ -196,6 +196,8 @@ class Course:
         self.lane_rut = [[0.0, 0.0, 0.0] for _ in range(self.wn)]
         self.lane_rough = [[0.0, 0.0, 0.0] for _ in range(self.wn)]
         self.dirty = set()
+        tp = getattr(track, "pit_lane", None) or {}
+        self.pit_lane = dict(PIT_LANE, **{k: tp[k] for k in ("entry", "box", "exit", "side", "offset") if k in tp})
         self._build_ahead()
 
     def _build_ahead(self):
@@ -678,7 +680,7 @@ class Race:
             ahead = self._blurred(r, ahead)
         return dict(t=round(self.t, 3), go=self.t >= self.gate_at, phase=self.phase, me=me,
                     ahead=ahead, riders=near, race=self.race_info(r), mem=r.mem,
-                    params=PARAMS, weather=self.wx_info, pit_lane=PIT_LANE)
+                    params=PARAMS, weather=self.wx_info, pit_lane=self.c.pit_lane)
 
     def _blurred(self, r, ahead):
         """Dirty goggles: noisy terrain and a blind far end."""
@@ -847,7 +849,7 @@ class Race:
                 continue
             self._mud(r, dt)
             self._stamina(r, dt, amb)
-            if r.pit_req is not None and r.down <= 0 and not r.air and s_before < PIT_IN <= r.s \
+            if r.pit_req is not None and r.down <= 0 and not r.air and s_before < self.c.pit_lane["entry"] <= r.s \
                     and r.finished is None and self.mode != "qual":
                 self._pit_enter(r)
         if self.yellow:
@@ -947,9 +949,10 @@ class Race:
         r.gear, r.rpm = 1, IDLE + 1500
         if r.pit_state == "in":
             r.v = max(PIT_V, r.v - 6.0 * dt) if r.v > PIT_V else min(PIT_V, r.v + 3.0 * dt)
-            if r.s >= PIT_BOX - 0.5 * r.v * r.v / 5.0 and r.s < PIT_OUT:
+            pl = c.pit_lane
+            if r.s >= pl["box"] - 0.5 * r.v * r.v / 5.0 and r.s < pl["exit"]:
                 r.v = max(0.0, r.v - 5.0 * dt)
-                if r.v <= 0.05 or r.s >= PIT_BOX:
+                if r.v <= 0.05 or r.s >= pl["box"]:
                     r.v = 0.0
                     r.pit_state = "box"
                     r.pit_timer = r.pit_hold + sum(r.penalty if a == "serve_penalty" else PIT_TIMES[a]
@@ -962,7 +965,7 @@ class Race:
                 r.pit_state = "out"
         else:
             r.v = min(PIT_V, r.v + 3.0 * dt)
-            if r.s >= PIT_OUT:
+            if r.s >= c.pit_lane["exit"]:
                 r.pit_state = None
                 r.d = -(hw - 1.0)
                 self.event("pit_out", r, "%s rejoins" % r.name, lap=r.lap + 1)
