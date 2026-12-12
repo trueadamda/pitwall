@@ -14,7 +14,7 @@ House rules for everyone:
   Set `OPENBLAS_NUM_THREADS=1` for sim processes.
 - Never touch `Z:\claude work\truedih\`, `Z:\claude work\truedih_nn\`, `Z:\claude work\friend_bot\`.
 - Nothing is posted, pushed or sent anywhere. No personal names, emails or account names in files.
-- Local server for the viewer: `python -I tools\serve.py 8793` (serves `viewer/` at `/`, `tools/` at `/tools/`,
+- Local server: `python -I tools\serve.py 8793` (serves the site at `/` with the Motocross tab at `/motocross`, the viewer at `/mx/`, `tools/` at `/tools/`,
   `video/` at `/video/`; POST `/__save?name=x` writes into `video/`).
 - Downloads need the user's explicit OK in chat (file, source, size). Licences must allow this use (CC0 / CC-BY, credit kept).
 

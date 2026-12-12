@@ -1,5 +1,5 @@
 {
   "rewrites": [
-    { "source": "/((?!css/|js/|assets/|fixtures/|design/|models/|docs/v1\\.html|config\\.js).*)", "destination": "/index.html" }
+    { "source": "/((?!css/|js/|assets/|fixtures/|design/|models/|mx/|mx$|events/|docs/v1\\.html|config\\.js).*)", "destination": "/index.html" }
   ]
 }

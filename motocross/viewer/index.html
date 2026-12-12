@@ -36,18 +36,27 @@
 
   <section id="panel" class="panel glass" hidden></section>
 
+  <!-- highlight reel (intermission: Moto 1, overall: Moto 2) -->
+  <div id="reel" class="reel" hidden>
+    <div class="reel-tag"><b id="reelTitle">MOTO 1 HIGHLIGHTS</b><span id="reelCount"></span><em id="reelSlow" hidden>SLOW MOTION</em></div>
+    <div id="reelCap" class="reel-cap"></div>
+    <aside class="reel-list glass"><div class="reel-hd">CLIPS</div><ol id="reelList"></ol>
+      <div class="reel-btns"><button id="reelNext" class="btn ghost sm">Next clip</button><button id="reelSkip" class="btn sm">Skip highlights</button></div></aside>
+  </div>
+  <div id="replayTag" class="replaytag" hidden>REPLAY</div>
+
   <footer id="controls" class="controls glass">
-    <button id="play" title="Play / pause (space)">❚❚</button>
+    <button id="play" title="Play / pause (space)" aria-label="Pause"></button>
     <div class="speeds" id="speeds" role="group" aria-label="Playback speed"></div>
     <span id="time" class="time">0:00</span>
     <div class="seek"><div id="marks" class="marks"></div><input id="seek" type="range" min="0" max="10000" value="0" aria-label="Moto timeline"></div>
-    <button id="nextCrash" title="Skip to the next crash (C)">⏭ Crash</button>
-    <button id="nextLead" title="Skip to the next lead change (L)">⏭ Lead</button>
+    <button id="nextCrash" class="ic" title="Skip to the next crash (C)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.2 8 8l-6 4.8zM8 3.2 14 8l-6 4.8z" fill="currentColor"/></svg>Crash</button>
+    <button id="nextLead" class="ic" title="Skip to the next lead change (L)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.2 8 8l-6 4.8zM8 3.2 14 8l-6 4.8z" fill="currentColor"/></svg>Lead</button>
     <div class="cams" id="cams" role="group" aria-label="Camera"></div>
     <select id="follow" aria-label="Rider to follow"><option value="auto">Director picks</option></select>
   </footer>
 
-  <div id="loading" class="loading"><div class="brand big"><b>PIT</b><b class="red">WALL</b></div><span id="loadmsg">Loading the event…</span><i class="bar"><b id="loadbar"></b></i></div>
+  <div id="loading" class="loading"><div class="brand big"><b>PIT</b><b class="red">WALL</b></div><span id="loadmsg">Loading the event</span><i class="bar"><b id="loadbar"></b></i></div>
 </div>
 <script type="module" src="js/app.js"></script>
 </body>
