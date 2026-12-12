@@ -292,3 +292,56 @@ Frames are still 10 Hz; the viewer interpolates.
 - Jump profiles are smooth curves (kicker faces concave and steepening toward a rounded lip; landings convex then
   concave run-out; tabletops with rounded edges), not straight ramps.
 - `event.json.track` adds `pit_lane` geometry and a `start_pad` (s range) for the viewer.
+
+---
+
+# v5: bigger tracks, a motocross site with accounts and player bots, troubleshooting HUD, audio
+
+## 17. Scale
+
+Tracks are much larger and faster: generated laps ~3.5–5 km, start straight 300–450 m, turn radii mostly 25–80 m
+(a couple of 15–20 m hairpins), long fast sweepers, straights 150–400 m, jumps sized for 20–30 m/s approaches
+(triples 25–35 m, big doubles, step-downs). Track width 14–18 m on straights, 18–24 m in turns. Bikes: 6-speed
+gearbox, top speed ~44 m/s (~160 km/h) at the default gear_ratio; `params.gear_top` lists each gear's top speed.
+Pit lane (§9) entry/box/exit scale with the start straight: `track.pit_lane` / `state.pit_lane` are authoritative.
+
+## 18. Player bots, accounts and the motocross server (motocross/server.py)
+
+Same model as the rally (rally/server.py, rally/README.md): its own process, data dir and site; players keep their
+Grand Prix account — the site logs in against the main server (`PITWALL_API`: POST /api/login, /api/signup,
+GET /api/me), this server checks each Bearer token with the main server's GET /api/me.
+
+- One script per player: `def drive(state)` (+ optional init/setup/gate_pick), API "mx3" (SPEC §2–16).
+  Stored at DATA_DIR/bots/<user>.py. Run sandboxed in its own process (the Grand Prix / rally runner rules:
+  runner.py / sandbox.sb, no network, no files, CPU/memory limits); a bot that errors or times out coasts for that tick,
+  its error text is kept (last 20 lines) for its owner.
+- Events run on a schedule (env `PITWALL_MX_EVERY`, default 30 min) with every entered player bot plus house bots
+  (bots/*.py styles) to fill the entry list (24 qualify, top 12 race); weather and track seed vary per event.
+  Replays go to DATA_DIR/events/<id>/ in the §3/§12/§15 format plus `bots.json` (per rider: errors / printed output
+  lines with sim time, owner only).
+- Season standings: points per event (AMA moto points), per player.
+
+HTTP API (CORS open; `/mx/api/<x>` alias of `/api/<x>`):
+  GET  /api/health, /api/events (newest first: id, created, track name, weather, winner),
+       /api/events/<id>/<file> (event.json, moto1.bin, ... served from the event dir),
+       /api/standings, /api/template (starter script), /api/params
+  with a token: GET /api/my ({user, entered, script, errors, last_event results}),
+       POST /api/bot {code} (save + enter), POST /api/stop (withdraw), POST /api/test {code} (quick solo test: 1 lap
+       on the next event's track, returns lap time, crashes, errors and a small replay id)
+  local test without a server: `python -m motocross.local my_bot.py [--track N] [--weather W]` (solo laps + a
+  4-minute event against house bots; writes a replay the local viewer can open).
+
+## 19. Troubleshooting telemetry in replays (frame fields added by name)
+
+| field | scale | | field | scale |
+|---|---|---|---|---|
+| clutch | 1000 | | fbrake, rbrake | 1000 |
+| lean_x, lean_y | 1000 | | stance, pump | 1000 |
+| slip (rear slip ratio) | 1000 | | grip (surface grip factor) | 1000 |
+| lat (sideways load / available grip, 0..1+) | 1000 | | trim (0 full_power, 1 cool_lean, 2 wet_traction) | 1 |
+| want_lean (lean the bot asked for, rad) | 1000 | | lim (1 = limiter / traction / heat cut active bits: 1 rev limiter, 2 wheelspin, 4 heat power cut, 8 arm pump) | 1 |
+
+`throttle`, `brake`, `steer` (v2) stay: they are the bot's commands. The viewer's rider panel shows a diagram of the
+bike and rider with these per part (engine, clutch, rear tyre, front tyre/brake, forks, shock, rider body, radiator,
+goggles) so a player can see why the bike doesn't do what the bot asked (e.g. throttle 1.0 but wheelspin, lean asked
+40 deg but roll still 15 deg because lean has inertia, front brake 1.0 but grip-limited).

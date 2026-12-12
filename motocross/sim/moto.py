@@ -35,11 +35,13 @@ SUSP_TRAVEL, SUSP_HZ, SUSP_ZETA = 0.30, 1.8, 0.45
 STEER_LEAN, LEANX_LEAN = 0.88, 0.12   # share of LEAN_MAX that full steer / full lean_x ask for (at speed)
 DIRECT_STEER = 0.55             # 1/m curvature at full lock when steering directly (low speed)
 CS_V0, CS_SPAN = 1.5, 4.0       # counter-steering fades in from CS_V0 to CS_V0 + CS_SPAN m/s
-DRAG, ROLL_RES = 0.0042, 0.25   # aero drag a = DRAG v^2, rolling resistance on dirt (m/s^2)
+DRAG, ROLL_RES = 0.0021, 0.25   # aero drag a = DRAG v^2 (CdA ~0.6 m^2 / 175 kg), rolling resistance on dirt (m/s^2)
 FRONT_BRAKE, REAR_BRAKE = 0.95, 0.45  # share of mu g each can use
 RPM_MAX, IDLE, STALL_RPM = 14000.0, 1700.0, 1300.0
-GEAR_TOP = (11.0, 15.5, 20.5, 25.5, 31.0)   # m/s at 12,500 rpm with gear_ratio 0.5
-A_GEAR1 = 8.6                   # m/s^2 at the rear wheel in 1st, torque 1.0, full throttle
+GEAR_TOP = (12.0, 17.0, 23.0, 29.5, 36.5, 44.0)   # m/s at 12,500 rpm with gear_ratio 0.5: a 6-speed box
+ENGINE_W = 38000.0              # ~51 hp at the rear wheel at full torque
+A_GEAR1 = 12.0                  # m/s^2 at the rear wheel in 1st, full torque (traction- and wheelie-limited in practice)
+A_MAX = 14.0
 SHIFT_CUT = 0.06
 AIR_THROTTLE, AIR_BRAKE, AIR_BODY, AIR_DAMP = 0.95, 1.2, 0.45, 0.3
 AIR_WHIP, AIR_ROLL, AIR_SPIN_DAMP, AIR_RESTORE = 4.0, 4.0, 2.0, 0.8
@@ -93,10 +95,13 @@ NAMES = ("throttle", "clutch", "front_brake", "rear_brake", "steer", "rider_lean
 FIELDS = ["s", "d", "z", "pitch", "roll", "yaw", "susp_f", "rpm", "tire",
           "v", "flags", "lap", "throttle", "brake", "steer", "susp_r", "gear", "down",
           "coolant", "mud", "stamina", "goggles", "clog", "rain",
-          "rs", "rd", "rz", "rstate", "rpitch", "rroll", "ryaw"]
+          "rs", "rd", "rz", "rstate", "rpitch", "rroll", "ryaw",
+          "clutch", "fbrake", "rbrake", "lean_x", "lean_y", "stance", "pump", "slip", "grip", "lat", "trim",
+          "want_lean", "lim"]
 SCALE = [10, 100, 100, 1000, 1000, 1000, 1000, 0.1, 1000, 100, 1, 1, 1000, 1000, 1000, 1000, 1, 100,
          10, 10, 1000, 1000, 1000, 1000,
-         10, 100, 100, 1, 1000, 1000, 1000]
+         10, 100, 100, 1, 1000, 1000, 1000,
+         1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1, 1000, 1]
 AMA = [25, 22, 20, 18, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
 
 
@@ -332,7 +337,8 @@ class Rider:
         self.stiff = self.setup["suspension_stiffness"]
         fin = 0.85 + 0.3 * self.setup["gear_ratio"]
         self.kg = [12500.0 / vt * fin for vt in GEAR_TOP]           # rpm per m/s of rear wheel speed
-        self.ag = [A_GEAR1 * kg / self.kg[0] for kg in self.kg]      # m/s^2 per unit torque
+        # m/s^2 per unit torque: constant power across the gears (P / (m v_top)), capped low down where traction rules
+        self.ag = [min(A_MAX, ENGINE_W / (MASS0 * (12500.0 / kg))) for kg in self.kg]
         self.aggr = (sum(self.curve) / 10 / DEFAULT_MEAN_TORQUE) * (0.6 + 0.4 * self.lim / 12500)
         st = self.setup
         self.compound = st["tire_compound"]
@@ -368,6 +374,7 @@ class Rider:
         self.gslope = 0.0
         self.susp_fv = self.susp_rv = self.agf = self.agr = self.wpitch = self.wpitch_v = 0.0
         self.vgf = self.vgr = None
+        self.want_lean, self.lat_ratio = 0.0, 0.0
         self.crash_state, self.bike_air, self.state_t, self.lie_t = None, False, 0.0, 0.0
         self.rs, self.rd, self.rz = s0, d0, 0.0
         self.rpitch = self.rroll = self.ryaw = 0.0
@@ -1097,7 +1104,7 @@ class Race:
         wheel = v * (1 + r.slip)
         g = r.gear
         rw = wheel * r.kg[g - 1]
-        if rw >= r.lim and g < 5 and e > 0.5:
+        if rw >= r.lim and g < len(r.kg) and e > 0.5:
             r.gear = g = g + 1
             r.shift_t = SHIFT_CUT
             rw = wheel * r.kg[g - 1]
@@ -1186,6 +1193,7 @@ class Race:
         face = slope > 0.15
         st = steer * (0.3 if face else 1.0)
         tgt = (-st * STEER_LEAN + lx * LEANX_LEAN) * LEAN_MAX * cs + r.noise
+        r.want_lean = tgt
         # lean has inertia: a damped second-order response with limited roll acceleration and roll rate
         quick = (0.85 + 0.3 * stiff) * (1 - 0.25 * r.fatigue)
         wn = 9.0 * quick
@@ -1295,6 +1303,7 @@ class Race:
             r.slide += r.eb * rough * 0.4 * dt
         a_brk = min(a_brk, avail) if v > 0.05 else 0.0
         r.a_brk, r.a_drv, r.lat = a_brk, a_drv, lat
+        r.lat_ratio = lat / max(mu_lat, 1e-3)
         a_pump = pump * 0.9 * min(1.0, -slope * 3.0) if slope < -0.08 else 0.0     # pumping a backside
         a = a_drv - a_brk - slide_drag - a_bump - DRAG * v * v - (ROLL_RES * (1 + 1.5 * max(0.0, moist - 0.5)) if v > 0.1 else 0.0) \
             - G * c.sg[i] + a_pump
@@ -1667,6 +1676,11 @@ class Race:
                          _wrap(r.rpitch) * 1000, _wrap(r.rroll) * 1000, _wrap(r.ryaw) * 1000)
             else:
                 vals += (r.s * 10, r.d * 100, r.z * 100, 0, r.pitch * 1000, r.roll * 1000, (r.psi + r.whip) * 1000)
+            lim = (1 if r.rpm >= r.lim - 50 and not r.stalled else 0) | (2 if r.slip > 0.15 else 0) \
+                | (4 if r.coolant > WARN_C else 0) | (8 if r.stamina < 0.3 else 0)
+            vals += (cc["clutch"] * 1000, cc["front_brake"] * 1000, cc["rear_brake"] * 1000, cc["rider_lean_x"] * 1000,
+                     cc["rider_lean_y"] * 1000, r.stance * 1000, r.pump * 1000, min(1.5, r.slip) * 1000, r.grip_f * 1000,
+                     min(2.0, r.lat_ratio) * 1000, TRIMS.index(r.trim), max(-1.5, min(1.5, r.want_lean)) * 1000, lim)
             for x in vals:
                 x = int(round(x))
                 out.append(32767 if x > 32767 else -32768 if x < -32768 else x)
