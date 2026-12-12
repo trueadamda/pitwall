@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>build bike kit</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head><body><pre id="log"></pre>
+<script type="module">
+// Offline build: src/*.glb (Sketchfab downloads) -> mx_bike.glb + mx_rider.glb (articulated, 2 LODs, real scale).
+// Run by opening this page through tools/serve.py; it POSTs the results to /__save (video/), then move them to viewer/bike/.
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { MeshoptSimplifier } from 'https://cdn.jsdelivr.net/npm/meshoptimizer@0.25.0/meshopt_simplifier.module.js';
+
+const log = (...a) => { document.getElementById('log').textContent += a.join(' ') + '\n'; };
+await MeshoptSimplifier.ready;
+const L = new GLTFLoader();
+const params = new URLSearchParams(location.search);
+const R0 = +(params.get('r0') || 0.8), R1 = +(params.get('r1') || 0.12);       // bike LOD ratios
+const RR0 = +(params.get('rr0') || 0.66), RR1 = +(params.get('rr1') || 0.085); // rider LOD ratios
+
+// ---------- helpers ----------
+function compIds(geo) { // connected component id per triangle (welded by position)
+  const p = geo.attributes.position, idx = geo.index.array, key = new Map(), id = new Int32Array(p.count);
+  for (let i = 0; i < p.count; i++) {
+    const k = Math.round(p.getX(i) * 2000) + ',' + Math.round(p.getY(i) * 2000) + ',' + Math.round(p.getZ(i) * 2000);
+    if (!key.has(k)) key.set(k, key.size); id[i] = key.get(k);
+  }
+  const par = new Int32Array(key.size).map((_, i) => i);
+  const f = x => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+  for (let t = 0; t < idx.length; t += 3) { const a = f(id[idx[t]]); par[f(id[idx[t + 1]])] = a; par[f(id[idx[t + 2]])] = a; }
+  const tc = new Int32Array(idx.length / 3); for (let t = 0; t < tc.length; t++) tc[t] = f(id[idx[t * 3]]); return tc;
+}
+function compact(geo, index) { // keep only vertices used by index
+  const map = new Map(), order = [];
+  const ni = new Uint32Array(index.length);
+  for (let i = 0; i < index.length; i++) { let v = map.get(index[i]); if (v === undefined) { v = order.length; map.set(index[i], v); order.push(index[i]); } ni[i] = v; }
+  const g = new THREE.BufferGeometry();
+  for (const [n, a] of Object.entries(geo.attributes)) {
+    const arr = new a.array.constructor(order.length * a.itemSize);
+    for (let i = 0; i < order.length; i++) for (let k = 0; k < a.itemSize; k++) arr[i * a.itemSize + k] = a.array[order[i] * a.itemSize + k];
+    g.setAttribute(n, new THREE.BufferAttribute(arr, a.itemSize, a.normalized));
+  }
+  g.setIndex(new THREE.BufferAttribute(order.length > 65535 ? ni : new Uint16Array(ni), 1));
+  return g;
+}
+function simplify(geo, ratio, err = 0.05) {
+  const idx = new Uint32Array(geo.index.array);
+  if (ratio >= 0.999) return compact(geo, idx);
+  const pos = new Float32Array(geo.attributes.position.array);
+  const target = Math.max(3, Math.floor(idx.length * ratio / 3) * 3);
+  if (ratio > 0.5) { const [out] = MeshoptSimplifier.simplify(idx, pos, 3, target, err, []); return compact(geo, out); }
+  // far LOD: weld UV seams by position, then sloppy simplify to hit the budget
+  const key = new Map(), canon = new Uint32Array(pos.length / 3);
+  for (let i = 0; i < canon.length; i++) {
+    const k = Math.round(pos[i * 3] * 1e4) + ',' + Math.round(pos[i * 3 + 1] * 1e4) + ',' + Math.round(pos[i * 3 + 2] * 1e4);
+    if (!key.has(k)) key.set(k, i); canon[i] = key.get(k);
+  }
+  const widx = idx.map(i => canon[i]);
+  const [out] = MeshoptSimplifier.simplifySloppy ? MeshoptSimplifier.simplifySloppy(widx, pos, 3, null, target, 1) : MeshoptSimplifier.simplify(widx, pos, 3, target, 1, []);
+  const clean = []; for (let t = 0; t < out.length; t += 3) if (out[t] !== out[t + 1] && out[t + 1] !== out[t + 2] && out[t] !== out[t + 2]) clean.push(out[t], out[t + 1], out[t + 2]);
+  return compact(geo, new Uint32Array(clean));
+}
+const tris = g => g.index.count / 3;
+const save = async (name, buf) => {
+  const r = await fetch('/__save?name=' + name, { method: 'POST', body: buf });
+  log('saved', name, buf.byteLength, await r.text());
+};
+
+// ---------- bike ----------
+const bikeScene = (await L.loadAsync('../src/2026_yamaha_yz450f.glb')).scene;
+bikeScene.updateMatrixWorld(true);
+const S = 1.48 / (14.005 - 8.44);               // wheelbase 1.48 m
+const XM = (-14.005 + -8.44) / 2, ZC = -67.18;  // wheelbase middle, bike centre plane (source units)
+// source -> final: shift, turn 180 deg about Y (front was -X), scale
+const M = new THREE.Matrix4().makeScale(S, S, S)
+  .multiply(new THREE.Matrix4().makeRotationY(Math.PI))
+  .multiply(new THREE.Matrix4().makeTranslation(-XM, 0, -ZC));
+const P = (x, y, z) => new THREE.Vector3(x, y, z).applyMatrix4(M);
+// pitch so both tyres touch y=0 (source front tyre bottom 0.14, rear -0.005)
+const fB = P(-14.005, 0.14, ZC), rB = P(-8.44, -0.005, ZC);
+const pitch = -Math.atan2(fB.y - rB.y, fB.x - rB.x);
+const MP = new THREE.Matrix4().makeRotationZ(pitch).multiply(M);
+const rB2 = new THREE.Vector3(-8.44, -0.005, ZC).applyMatrix4(MP);
+const MF = new THREE.Matrix4().makeTranslation(0, -rB2.y, 0).multiply(MP); // final transform
+const F = (x, y, z) => new THREE.Vector3(x, y, z).applyMatrix4(MF);
+
+const groups = { body: [], fork: [], swing: [], wheelF: [], wheelR: [] };
+const meshes = []; bikeScene.traverse(o => o.isMesh && meshes.push(o));
+for (const m of meshes) {
+  const g = m.geometry.clone().applyMatrix4(m.matrixWorld);
+  const tc = compIds(g), by = new Map();
+  tc.forEach((c, t) => { if (!by.has(c)) by.set(c, []); by.get(c).push(t); });
+  for (const tl of by.values()) {
+    const idx = []; for (const t of tl) idx.push(g.index.array[t * 3], g.index.array[t * 3 + 1], g.index.array[t * 3 + 2]);
+    const bb = new THREE.Box3(), v = new THREE.Vector3();
+    for (const i of idx) bb.expandByPoint(v.fromBufferAttribute(g.attributes.position, i));
+    const c = bb.getCenter(new THREE.Vector3());
+    let k = 'body';
+    if (m.name === 'Object_2') k = c.x < -11.2 ? 'wheelF' : 'wheelR';
+    else if (bb.max.y < 3.0 && c.x < -12.9) k = 'fork';
+    else if (bb.max.y < 2.2 && c.x > -10.85) k = 'swing';
+    const pg = compact(g, new Uint32Array(idx));
+    pg.applyMatrix4(MF);
+    groups[k].push({ geo: pg, mat: m.material, diag: bb.getSize(new THREE.Vector3()).length() * S });
+  }
+}
+// pivots (final coords)
+const wF = F(-14.005, 1.435, ZC), wR = F(-8.44, 1.275, ZC), swingPivot = F(-10.75, 1.72, ZC);
+const forkAxis = F(-13.34 + 0.47, 2.71 + 1, ZC).sub(F(-13.34, 2.71, ZC)).normalize(); // up the fork tubes
+const grips = [F(-12.27, 4.73, -66.0), F(-12.27, 4.73, -68.35)]; // +z first
+const pegs = [F(-11.09, 1.72, -66.70), F(-11.09, 1.72, -67.66)];
+const seat = F(-10.3, 3.62, ZC);
+log('wheel F', wF.toArray().map(v => v.toFixed(3)), 'R', wR.toArray().map(v => v.toFixed(3)), 'pitch deg', (pitch * 57.3).toFixed(2));
+
+// clean materials: drop emissive copies, JPEG textures
+const matCache = new Map();
+function cleanMat(m) {
+  if (matCache.has(m)) return matCache.get(m);
+  const n = new THREE.MeshStandardMaterial({ name: m.name, map: m.map, roughness: m.name.startsWith('Back') ? 0.85 : 0.35, metalness: 0, side: THREE.DoubleSide });
+  if (n.map) n.map.userData.mimeType = 'image/jpeg';
+  matCache.set(m, n); return n;
+}
+function buildPart(list, ratio, dropBelow, name) {
+  const byMat = new Map();
+  for (const p of list) { if (p.diag < dropBelow) continue; const k = cleanMat(p.mat); if (!byMat.has(k)) byMat.set(k, []); byMat.get(k).push(p.geo); }
+  const grp = new THREE.Group(); grp.name = name; let n = 0;
+  for (const [mat, geos] of byMat) {
+    const merged = mergeGeometries(geos.map(g => { const c = g.clone(); if (!c.index) throw 'noindex'; c.setIndex(new THREE.BufferAttribute(new Uint32Array(c.index.array), 1)); return c; }));
+    const s = simplify(merged, ratio, ratio > 0.5 ? 0.01 : 0.6);
+    const mesh = new THREE.Mesh(s, mat); mesh.name = name + '_' + mat.name; grp.add(mesh); n += tris(s);
+  }
+  return [grp, n];
+}
+const root = new THREE.Group(); root.name = 'mx_bike';
+let total = [0, 0];
+function lodPair(key, parent, offset) {
+  const out = new THREE.Group(); out.name = key + '_lods';
+  const wheel = key.startsWith('wheel');
+  for (const [lvl, ratio, drop] of [[0, R0, 0], [1, wheel ? 1 : R1, wheel ? 0.25 : 0.12]]) {
+    const [g, n] = buildPart(groups[key], ratio, drop, key + '_lod' + lvl);
+    g.traverse(o => { if (o.isMesh) o.geometry.translate(-offset.x, -offset.y, -offset.z); });
+    out.add(g); total[lvl] += n;
+  }
+  parent.add(out);
+}
+const body = new THREE.Group(); body.name = 'body'; root.add(body); lodPair('body', body, new THREE.Vector3());
+const fork = new THREE.Group(); fork.name = 'fork'; root.add(fork); lodPair('fork', fork, new THREE.Vector3());
+const wheelF = new THREE.Group(); wheelF.name = 'wheelFront'; wheelF.position.copy(wF); fork.add(wheelF); lodPair('wheelF', wheelF, wF);
+const swing = new THREE.Group(); swing.name = 'swingarm'; swing.position.copy(swingPivot); root.add(swing); lodPair('swing', swing, swingPivot);
+const wheelR = new THREE.Group(); wheelR.name = 'wheelRear'; wheelR.position.copy(wR).sub(swingPivot); swing.add(wheelR); lodPair('wheelR', wheelR, wR);
+
+// number plate anchors by ray casting the final body
+const hi = []; root.updateMatrixWorld(true); root.traverse(o => { if (o.isMesh && o.name.includes('_lod0')) hi.push(o); });
+const rc = new THREE.Raycaster();
+const hit = (from, dir) => { rc.set(from, dir.normalize()); const h = rc.intersectObjects(hi, false)[0]; return h ? { p: h.point.toArray().map(v => +v.toFixed(4)), n: h.face.normal.clone().transformDirection(h.object.matrixWorld).toArray().map(v => +v.toFixed(3)), obj: h.object.name } : null; };
+const sideL = hit(new THREE.Vector3(-0.42, 0.86, 2), new THREE.Vector3(0, 0, -1));
+const sideR = hit(new THREE.Vector3(-0.42, 0.86, -2), new THREE.Vector3(0, 0, 1));
+const front = hit(new THREE.Vector3(2.5, 1.06, 0), new THREE.Vector3(-1, 0, 0));
+log('plates', JSON.stringify({ sideL, sideR, front }));
+const r2 = v => v.toArray().map(x => +x.toFixed(4));
+root.userData = {
+  wheelbase: 1.48, wheelRadius: +(1.29 * S).toFixed(4), wheelFront: r2(wF), wheelRear: r2(wR), swingPivot: r2(swingPivot),
+  forkAxis: r2(forkAxis), forkTravel: 0.30, rearTravel: 0.31, grips: grips.map(r2), pegs: pegs.map(r2), seat: r2(seat),
+  plates: { side: [sideL, sideR], front }, tris: total,
+};
+log('bike tris lod0', total[0], 'lod1', total[1], JSON.stringify(root.userData));
+const ex = new GLTFExporter();
+await save('mx_bike.bin', await ex.parseAsync(root, { binary: true }));
+
+// ---------- rider ----------
+const rg = await L.loadAsync('../src/the_silverbullet_rider_rigged.glb');
+let sm; rg.scene.traverse(o => { if (o.isSkinnedMesh) sm = o; });
+const skel = sm.skeleton;
+const keepAttrs = ['position', 'normal', 'uv', 'skinIndex', 'skinWeight'];
+const base = new THREE.BufferGeometry();
+for (const k of keepAttrs) base.setAttribute(k, sm.geometry.attributes[k]);
+base.setIndex(sm.geometry.index);
+const scale = 1.78 / 3.202;
+const down = (tex, size) => { // resample texture to size x size
+  const c = document.createElement('canvas'); c.width = c.height = size; c.getContext('2d').drawImage(tex.image, 0, 0, size, size);
+  const t = new THREE.CanvasTexture(c); t.flipY = tex.flipY; t.colorSpace = tex.colorSpace; t.userData.mimeType = 'image/jpeg'; t.wrapS = tex.wrapS; t.wrapT = tex.wrapT; return t;
+};
+const om = sm.material;
+const orm = down(om.roughnessMap, 1024);
+const rmat = new THREE.MeshStandardMaterial({ name: 'rider', map: down(om.map, 1024), normalMap: down(om.normalMap, 1024), roughnessMap: orm, metalnessMap: orm, roughness: 1, metalness: 1, side: THREE.FrontSide });
+// rebuild a clean hierarchy: riderRoot (scale + face +X) -> bone tree + both LOD skinned meshes
+const riderRoot = new THREE.Group(); riderRoot.name = 'mx_rider';
+const holder = new THREE.Group(); holder.name = 'rider_space';
+holder.scale.setScalar(scale); holder.rotation.y = Math.PI / 2; riderRoot.add(holder);
+// keep the original transform chain from the skinned mesh's parent down to the root bone
+rg.scene.updateMatrixWorld(true);
+const rootBone = skel.bones.find(b => !(b.parent && b.parent.isBone));
+const rbWorld = rootBone.parent.matrixWorld.clone();
+const boneParent = new THREE.Group(); boneParent.name = 'skeleton_space'; rbWorld.decompose(boneParent.position, boneParent.quaternion, boneParent.scale);
+holder.add(boneParent); boneParent.add(rootBone);
+const meshSpace = new THREE.Group(); meshSpace.name = 'mesh_space'; sm.matrixWorld.decompose(meshSpace.position, meshSpace.quaternion, meshSpace.scale); holder.add(meshSpace);
+let rtris = [];
+for (const [lvl, ratio] of [[0, RR0], [1, RR1]]) {
+  const g = simplify(base, ratio, ratio > 0.5 ? 0.01 : 0.6);
+  const m = new THREE.SkinnedMesh(g, rmat); m.name = 'rider_lod' + lvl;
+  meshSpace.add(m);
+  m.bind(new THREE.Skeleton(skel.bones, skel.boneInverses), sm.bindMatrix);
+  rtris.push(tris(g));
+}
+riderRoot.userData = { height: 1.78, tris: rtris };
+log('rider tris', rtris);
+await save('mx_rider.bin', await ex.parseAsync(riderRoot, { binary: true }));
+log('DONE');
+window.done = true;
+</script></body></html>

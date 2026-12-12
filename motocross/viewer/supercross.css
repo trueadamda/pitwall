@@ -1,0 +1,72 @@
+:root { --red: #ff2d55; --alert: #ff2d3f; --ink: #090b0f; --muted: #8b93a5; --text: #f2f4f8; --glass: rgba(9, 11, 15, 0.78); --line: rgba(255, 255, 255, 0.08); }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #04060a; color: var(--text); font-family: "Titillium Web", system-ui, sans-serif; overflow: hidden; }
+#app { position: fixed; inset: 0; }
+#gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.glass { background: var(--glass); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid var(--line); border-radius: 10px; }
+.red { color: var(--red); }
+
+.top { position: absolute; top: 14px; left: 18px; right: 18px; display: flex; align-items: center; justify-content: space-between; pointer-events: none; }
+.brand { font-weight: 900; font-style: italic; font-size: 26px; letter-spacing: 0.5px; display: flex; align-items: baseline; gap: 0; text-shadow: 0 2px 12px rgba(0,0,0,0.6); }
+.brand span { font-style: normal; font-weight: 700; font-size: 13px; letter-spacing: 4px; color: #c8ccd6; margin-left: 12px; }
+.brand.big { font-size: 64px; }
+.pill { padding: 6px 18px; font-weight: 900; font-size: 18px; letter-spacing: 1px; position: absolute; left: 50%; transform: translateX(-50%); top: 0; }
+.camlabel { font-size: 12px; font-weight: 700; letter-spacing: 2px; color: var(--muted); text-shadow: 0 1px 6px #000; }
+
+.tower { position: absolute; top: 64px; left: 18px; width: 268px; padding: 6px 0; font-size: 15px; }
+.tower .h { display: flex; justify-content: space-between; padding: 2px 14px 6px; font-size: 11px; font-weight: 700; letter-spacing: 1.5px; color: var(--muted); }
+.row { display: grid; grid-template-columns: 26px 6px 1fr auto; gap: 8px; align-items: center; padding: 5px 14px; cursor: pointer; transition: background 0.2s; }
+.row:hover { background: rgba(255,255,255,0.05); }
+.row.on { background: rgba(255,255,255,0.1); }
+.row .p { font-weight: 900; text-align: right; }
+.row .c { height: 18px; border-radius: 2px; }
+.row .n { font-weight: 700; letter-spacing: 0.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .n small { color: var(--muted); font-weight: 600; margin-left: 6px; font-size: 11px; letter-spacing: 1px; }
+.row .g { font-weight: 700; font-size: 13px; color: #c8ccd6; font-variant-numeric: tabular-nums; }
+.row .g.down { color: var(--alert); }
+.row.down .n { color: var(--muted); }
+
+.banner { position: absolute; top: 62px; left: 50%; transform: translateX(-50%) translateY(-8px); display: flex; opacity: 0; transition: opacity 0.25s, transform 0.25s; pointer-events: none; }
+.banner.in { opacity: 1; transform: translateX(-50%) translateY(0); }
+.banner .k { background: var(--alert); color: #fff; font-weight: 900; font-size: 18px; letter-spacing: 1px; padding: 9px 18px; border-radius: 8px 0 0 8px; }
+.banner .k.air { background: #ff9f1a; } .banner .k.fin { background: #fff; color: #000; } .banner .k.scrub { background: #3ec1ff; }
+.banner .t { background: rgba(9,11,15,0.9); font-weight: 700; font-size: 18px; padding: 9px 18px; border-radius: 0 8px 8px 0; letter-spacing: 0.5px; }
+
+.map { position: absolute; top: 64px; right: 18px; width: 250px; height: 170px; }
+
+.tele { position: absolute; left: 18px; bottom: 74px; width: 330px; padding: 12px 16px 12px 20px; overflow: hidden; }
+.tele::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 5px; background: var(--c, #fff); }
+.tele .nm { font-weight: 900; font-size: 19px; letter-spacing: 0.5px; }
+.tele .bot { font-size: 11px; letter-spacing: 2px; color: var(--muted); font-weight: 700; }
+.tele .grid { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; align-items: center; margin-top: 6px; }
+.tele .spd { font-size: 44px; font-weight: 900; line-height: 1; grid-row: span 3; }
+.tele .spd small { font-size: 12px; color: var(--muted); font-weight: 700; margin-left: 4px; letter-spacing: 1px; }
+.bar { display: grid; grid-template-columns: 70px 1fr; gap: 8px; align-items: center; font-size: 11px; color: var(--muted); font-weight: 700; letter-spacing: 1px; }
+.bar i { display: block; height: 8px; background: rgba(255,255,255,0.12); border-radius: 4px; overflow: hidden; }
+.bar i b { display: block; height: 100%; background: var(--b); border-radius: 4px; transition: width 0.08s; }
+.tele .state { font-size: 12px; font-weight: 700; letter-spacing: 1.5px; color: var(--muted); }
+.tele .state.air { color: #ff9f1a; } .tele .state.down { color: var(--alert); }
+
+.controls { position: absolute; left: 18px; right: 18px; bottom: 14px; display: flex; gap: 10px; align-items: center; padding: 8px 12px; }
+.controls button, .controls select { background: #161c28; color: #fff; border: 1px solid #2a3244; border-radius: 7px; padding: 6px 11px; font: 700 13px "Titillium Web", system-ui, sans-serif; cursor: pointer; }
+.controls button:hover, .controls select:hover { border-color: #47526b; }
+.controls button.on { background: var(--red); border-color: var(--red); }
+#play { width: 42px; }
+.time { font-variant-numeric: tabular-nums; font-weight: 700; min-width: 52px; }
+.seek { position: relative; flex: 1; height: 24px; }
+.seek input { position: absolute; inset: 0; width: 100%; margin: 0; accent-color: var(--red); }
+.marks { position: absolute; left: 0; right: 0; top: -2px; height: 6px; pointer-events: none; }
+.marks i { position: absolute; width: 2px; height: 6px; background: var(--alert); border-radius: 1px; }
+.cams { display: flex; gap: 4px; }
+
+.results { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 640px; padding: 22px 26px; }
+.results h2 { margin: 0 0 12px; font-weight: 900; letter-spacing: 2px; }
+.results .r { display: grid; grid-template-columns: 30px 6px 1fr auto auto; gap: 12px; align-items: center; padding: 7px 0; border-top: 1px solid var(--line); font-size: 17px; }
+.results .r b { font-weight: 900; } .results .r .c { height: 20px; border-radius: 2px; }
+.results .r span { color: #c8ccd6; font-size: 14px; font-variant-numeric: tabular-nums; }
+.results button { margin-top: 14px; background: var(--red); color: #fff; border: 0; border-radius: 7px; padding: 8px 16px; font: 700 14px "Titillium Web", sans-serif; cursor: pointer; }
+
+.loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; background: #04060a; color: var(--muted); letter-spacing: 2px; transition: opacity 0.6s; }
+.loading.gone { opacity: 0; pointer-events: none; }
+
+@media (max-width: 900px) { .tower { width: 210px; font-size: 13px; } .map { width: 180px; height: 122px; } .tele { width: 260px; } .cams button { padding: 6px 7px; } }

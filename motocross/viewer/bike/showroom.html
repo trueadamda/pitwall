@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PITWALL MX showroom</title>
+<link href="https://fonts.googleapis.com/css2?family=Titillium+Web:ital,wght@0,400;0,700;1,900&display=swap" rel="stylesheet">
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0d11; color: #e8ecf2; font: 14px "Titillium Web", system-ui, sans-serif; overflow: hidden; }
+  canvas { display: block; }
+  .brand { position: fixed; top: 14px; left: 18px; font-weight: 900; font-style: italic; font-size: 22px; letter-spacing: .5px; }
+  .brand b.red { color: #ff2d55; } .brand span { font-weight: 400; font-style: normal; font-size: 13px; opacity: .7; margin-left: 10px; }
+  .panel { position: fixed; right: 14px; top: 14px; width: 240px; padding: 12px 14px; border-radius: 10px;
+           background: rgba(16, 19, 26, .72); backdrop-filter: blur(8px); border: 1px solid rgba(255, 255, 255, .08); }
+  .panel label { display: flex; justify-content: space-between; align-items: center; margin: 6px 0; gap: 8px; }
+  .panel input[type=range] { width: 120px; }
+  .credits { position: fixed; left: 18px; bottom: 12px; font-size: 11px; opacity: .55; white-space: pre-line; max-width: 70vw; }
+  #stats { position: fixed; left: 18px; top: 48px; font-size: 12px; opacity: .7; }
+</style>
+</head>
+<body>
+<div class="brand"><b>PIT</b><b class="red">WALL</b><span>MOTOCROSS · bike + rider showroom</span></div>
+<div id="stats"></div>
+<div class="panel">
+  <label>Turntable <input id="spin" type="checkbox" checked></label>
+  <label>Wheels roll <input id="roll" type="checkbox" checked></label>
+  <label>Lean x <input id="lx" type="range" min="-1" max="1" step="0.01" value="0"></label>
+  <label>Lean y <input id="ly" type="range" min="-1" max="1" step="0.01" value="0"></label>
+  <label>Fork <input id="sf" type="range" min="0" max="1" step="0.01" value="0.25"></label>
+  <label>Shock <input id="sr" type="range" min="0" max="1" step="0.01" value="0.25"></label>
+  <label>Airborne <input id="air" type="checkbox"></label>
+  <label>Crashed <input id="down" type="checkbox"></label>
+  <label>Far LOD only <input id="far" type="checkbox"></label>
+  <label>40-bike grid <input id="grid" type="checkbox"></label>
+</div>
+<div class="credits" id="credits"></div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { loadBikeKit } from './bikeModel.js';
+
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1));
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.9;
+document.body.prepend(renderer.domElement);
+renderer.info.autoReset = false;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0d11);
+scene.fog = new THREE.Fog(0x0b0d11, 14, 60);
+const pm = new THREE.PMREMGenerator(renderer);
+scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture; pm.dispose();
+const camera = new THREE.PerspectiveCamera(32, 1, 0.05, 400);
+camera.position.set(3.6, 1.55, 4.6);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.7, 0); controls.enableDamping = true; controls.maxPolarAngle = Math.PI * 0.49;
+
+scene.add(new THREE.HemisphereLight(0xa9c6ff, 0x3a3226, 0.5));
+const sun = new THREE.DirectionalLight(0xffe2c0, 4.2);
+sun.position.set(4, 7, 3); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -6, right: 6, top: 6, bottom: -6, near: 0.5, far: 30 });
+sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.02; scene.add(sun);
+const rim = new THREE.DirectionalLight(0x9fc3ff, 1.6); rim.position.set(-5, 3, -4); scene.add(rim);
+
+// dirt floor (turntable disc on a darker floor)
+const floor = new THREE.Mesh(new THREE.CircleGeometry(60, 64), new THREE.MeshStandardMaterial({ color: 0x2a231c, roughness: 0.95 }));
+floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
+const disc = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.4, 0.02, 96), new THREE.MeshStandardMaterial({ color: 0x4a3a2a, roughness: 0.9 }));
+disc.position.y = -0.011; disc.receiveShadow = true; scene.add(disc);
+const turn = new THREE.Group(); scene.add(turn);
+
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
+composer.addPass(new RenderPass(scene, camera));
+const ao = new GTAOPass(scene, camera, 1, 1);
+ao.updateGtaoMaterial({ radius: 0.35, distanceExponent: 1.5, thickness: 1, distanceFallOff: 0.8, scale: 1.0, samples: 16 });
+ao.blendIntensity = 0.8; composer.addPass(ao);
+const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.3, 0.4, 2.2); composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+const kit = await loadBikeKit(THREE);
+document.getElementById('credits').textContent = 'Models: ' + kit.credits;
+const showBikes = [
+  kit.make({ color: '#e10600', number: 7, name: 'Red' }),
+  kit.make({ color: '#1e5bff', number: 23, name: 'Blue' }),
+  kit.make({ color: '#ffb000', number: 119, name: 'Yellow' }),
+];
+showBikes.forEach((b, i) => {
+  const a = i * Math.PI * 2 / 3;
+  b.root.position.set(Math.cos(a) * 1.7, 0, Math.sin(a) * 1.7);
+  b.root.rotation.y = -a - Math.PI / 2;
+  turn.add(b.root);
+});
+let gridBikes = [];
+function buildGrid(on) {
+  for (const b of gridBikes) { scene.remove(b.root); b.dispose(); }
+  gridBikes = [];
+  if (!on) return;
+  const cols = ['#e10600', '#1e5bff', '#ffb000', '#00c853', '#ff6d00', '#aa00ff', '#00b8d4', '#ffffff'];
+  for (let i = 0; i < 40; i++) {
+    const b = kit.make({ color: cols[i % 8], number: i + 1, name: 'g' + i });
+    b.root.position.set(-6 - Math.floor(i / 10) * 3, 0, (i % 10 - 4.5) * 1.1);
+    b.root.rotation.y = Math.PI; scene.add(b.root); gridBikes.push(b);
+  }
+}
+const all = () => showBikes.concat(gridBikes);
+const $ = (id) => document.getElementById(id);
+function apply() {
+  for (const b of all()) {
+    b.setDown($('down').checked);
+    b.setAirborne($('air').checked);
+    b.setLean(+$('lx').value, +$('ly').value);
+    b.setSuspension(+$('sf').value, +$('sr').value);
+    b.setLodDistance($('far').checked ? 0.01 : 38);
+  }
+}
+for (const id of ['lx', 'ly', 'sf', 'sr', 'air', 'down', 'far']) $(id).addEventListener('input', apply);
+$('grid').addEventListener('change', () => { buildGrid($('grid').checked); apply(); });
+apply();
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h); composer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+const clock = new THREE.Clock(); let frames = 0, acc = 0;
+window.__showroom = { THREE, scene, camera, controls, kit, showBikes, apply, composer, renderer, turn };
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(0.05, clock.getDelta());
+  if ($('spin').checked) turn.rotation.y += dt * 0.25;
+  if ($('roll').checked) for (const b of all()) b.roll(dt * 2.0);
+  controls.update();
+  frames++; acc += dt;
+  let tri = 0, calls = 0;
+  if (acc > 1) {   // once a second: count one plain scene pass (incl. shadow maps)
+    renderer.info.reset(); renderer.render(scene, camera);
+    tri = renderer.info.render.triangles; calls = renderer.info.render.calls;
+  }
+  composer.render();
+  if (acc > 1) { $('stats').textContent = `${Math.round(frames / acc)} fps · ${tri.toLocaleString()} tris · ${calls} draws (incl. shadows)`; frames = 0; acc = 0; }
+});
+</script>
+</body>
+</html>

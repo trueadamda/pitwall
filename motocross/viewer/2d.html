@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PITWALL Supercross · prototype viewer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Titillium+Web:ital,wght@0,400;0,700;0,900;1,900&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; height: 100%; background: #05070b; color: #fff; font-family: "Titillium Web", system-ui, sans-serif; }
+  #wrap { position: relative; width: 100vw; height: 100vh; display: flex; flex-direction: column; }
+  #stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
+  canvas { max-width: 100%; max-height: 100%; aspect-ratio: 16 / 9; background: #070a12; }
+  #bar { display: flex; gap: 10px; align-items: center; padding: 8px 14px; background: #0c1018; border-top: 1px solid #1c2230; font-size: 14px; }
+  #bar button, #bar select { background: #161c28; color: #fff; border: 1px solid #2a3244; border-radius: 6px; padding: 5px 10px; font: inherit; cursor: pointer; }
+  #bar button.on { background: #ff2d55; border-color: #ff2d55; }
+  #time { font-variant-numeric: tabular-nums; min-width: 92px; }
+  #seekwrap { position: relative; flex: 1; height: 26px; }
+  #seek { position: absolute; inset: 0; width: 100%; margin: 0; accent-color: #ff2d55; }
+  #marks { position: absolute; left: 0; right: 0; top: 0; height: 6px; pointer-events: none; }
+  #marks i { position: absolute; top: 0; width: 2px; height: 6px; background: #ff2d3f; }
+  .muted { color: #8b93a5; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="stage"><canvas id="c" width="1280" height="720"></canvas></div>
+  <div id="bar">
+    <button id="play">Pause</button>
+    <span id="time">0:00.0</span>
+    <div id="seekwrap"><div id="marks"></div><input id="seek" type="range" min="0" max="1000" value="0"></div>
+    <span class="muted">Speed</span>
+    <select id="speed"><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select>
+    <span class="muted">Camera</span>
+    <select id="follow"><option value="director">Director</option></select>
+  </div>
+</div>
+<script src="viewer.js"></script>
+</body>
+</html>

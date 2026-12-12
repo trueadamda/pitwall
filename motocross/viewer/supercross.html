@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PITWALL Supercross (v1 stadium replay)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Titillium+Web:ital,wght@0,400;0,600;0,700;0,900;1,900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="supercross.css">
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div id="app">
+  <canvas id="gl"></canvas>
+  <header class="top">
+    <div class="brand"><b>PIT</b><b class="red">WALL</b><span>SUPERCROSS</span></div>
+    <div id="lap" class="pill glass">LAP 1 / 4</div>
+    <div id="camlabel" class="camlabel">DIRECTOR</div>
+  </header>
+  <aside id="tower" class="tower glass"></aside>
+  <div id="banner" class="banner"></div>
+  <canvas id="map" class="map glass" width="500" height="340"></canvas>
+  <div id="tele" class="tele glass"></div>
+  <div id="results" class="results glass" hidden></div>
+  <div id="loading" class="loading"><div class="brand big"><b>PIT</b><b class="red">WALL</b></div><span>Building the stadium…</span></div>
+  <footer class="controls glass">
+    <button id="play" title="Play / pause (space)">❚❚</button>
+    <span id="time" class="time">0:00</span>
+    <div class="seek"><div id="marks" class="marks"></div><input id="seek" type="range" min="0" max="1000" value="0" aria-label="Race timeline"></div>
+    <select id="speed" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+    <div class="cams" id="cams" role="group" aria-label="Camera"></div>
+    <select id="follow" aria-label="Rider to follow"><option value="auto">Director picks</option></select>
+  </footer>
+</div>
+<script type="module" src="app3d.js"></script>
+</body>
+</html>

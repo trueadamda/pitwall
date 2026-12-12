@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PITWALL MX National</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%226%22 fill=%22%23090b0f%22/%3E%3Cpath d=%22M9 24 13 8h8l-4 16z%22 fill=%22%23ff2d55%22/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Titillium+Web:ital,wght@0,400;0,600;0,700;0,900;1,900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="hud.css">
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div id="app" data-phase="loading">
+  <canvas id="gl"></canvas>
+  <div id="tags" class="tags"></div>
+
+  <header class="top">
+    <div class="brand"><b>PIT</b><b class="red">WALL</b><span>MX NATIONAL</span></div>
+    <nav id="phases" class="phases glass" aria-label="Event phases"></nav>
+    <div class="topright"><div id="evname" class="evname"></div><div id="camlabel" class="camlabel"></div></div>
+  </header>
+
+  <div id="clock" class="clock glass"><span class="ph">MOTO 1</span><span class="tm">30:00</span><span class="fl"></span></div>
+  <div id="banner" class="banner"></div>
+  <div id="strap" class="strap"></div>
+
+  <aside id="tower" class="tower glass">
+    <div class="th"><span>POS</span><span>RIDER</span><span class="r">GAP</span><span class="r">TYRE</span></div>
+    <div id="rows" class="rows"></div>
+  </aside>
+
+  <canvas id="map" class="map glass" width="520" height="380"></canvas>
+  <div id="tele" class="tele glass"></div>
+
+  <section id="panel" class="panel glass" hidden></section>
+
+  <footer id="controls" class="controls glass">
+    <button id="play" title="Play / pause (space)">❚❚</button>
+    <div class="speeds" id="speeds" role="group" aria-label="Playback speed"></div>
+    <span id="time" class="time">0:00</span>
+    <div class="seek"><div id="marks" class="marks"></div><input id="seek" type="range" min="0" max="10000" value="0" aria-label="Moto timeline"></div>
+    <button id="nextCrash" title="Skip to the next crash (C)">⏭ Crash</button>
+    <button id="nextLead" title="Skip to the next lead change (L)">⏭ Lead</button>
+    <div class="cams" id="cams" role="group" aria-label="Camera"></div>
+    <select id="follow" aria-label="Rider to follow"><option value="auto">Director picks</option></select>
+  </footer>
+
+  <div id="loading" class="loading"><div class="brand big"><b>PIT</b><b class="red">WALL</b></div><span id="loadmsg">Loading the event…</span><i class="bar"><b id="loadbar"></b></i></div>
+</div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
