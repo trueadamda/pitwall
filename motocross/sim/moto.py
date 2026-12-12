@@ -346,6 +346,7 @@ class Rider:
         self.w_rut, self.w_bump, self.w_n, self.w_row = 0.0, 0.0, 0, int(s0)
         self.noise, self.rut_here, self.rough_here, self.wheelie = 0.0, 0.0, 0.0, False
         self.moist_here, self.roost, self.stance, self.pump, self.stance_auto = 0.0, 0.0, 0.0, 0.0, True
+        self.gslope = 0.0
         self.trim, self.clear_prev, self.shake_prev, self.shake_cd = "full_power", False, False, 0.0
         self.pit_req, self.pit_state, self.pit_timer, self.pit_hold, self.pit_actions = None, None, 0.0, 0.0, []
         self.yellows_hit = set()
@@ -929,8 +930,11 @@ class Race:
         fan = cc["radiator_fan_override"]
         if fan:
             tq *= 1.0 - 0.03 * fan * min(1.0, r.rpm / r.lim)
-        if r.prep and r.moist_here < 0.3:
-            tq *= 0.975
+        if r.prep:
+            if r.moist_here < 0.3:
+                tq *= 0.975         # taped airbox breathes less on a dry day
+        elif r.moist_here > 0.8:
+            tq *= 0.97              # water and slop choke an unprepared intake
         if r.shift_t > 0:
             tq = 0.0
         cap = min(1.0, e * 1.6)
@@ -1117,12 +1121,19 @@ class Race:
             gamma = math.atan(slope)
             r.v = v = max(0.0, v - v * 0.035 * (0.8 + 0.4 * stiff) * (1 - 0.35 * max(0.0, -ly))
                           * (1.15 - 0.35 * stance - 0.25 * pump) * dt)
+        # crossing a lip between two steps: the bike leaves with the face's slope, not the downslope past it
+        step_slope = slope
+        if r.gslope - slope > 0.15 and r.gslope > 0.1:
+            slope = r.gslope
+            gamma = math.atan(slope)
         vz = slope * sdot
         z0 = r.z
         self._advance(r, vh, dt)
         zt = c.height(r.s)
         z_ball = z0 + vz * dt - 0.5 * G * dt * dt
+        r.gslope = step_slope
         if z_ball > zt + 0.002 and v > 2.0:
+            r.gslope = 0.0
             self._takeoff(r, vh, vz, gamma, z_ball, ly)
         else:
             r.z = zt
@@ -1271,7 +1282,7 @@ class Race:
                         self.penalize(A, 10.0, "took out %s" % B.name)
                 elif rel > 0:
                     A.v = B.v - 0.5 if B.v > 0.5 else 0.0
-                    A.d += 0.15 if A.d >= B.d else -0.15
+                    A.d += 0.03 if A.d >= B.d else -0.03       # a 1.5 m/s nudge while overlapping
 
     # ---------------------------------------------------------------- wear (10 Hz)
     def wear_tick(self):

@@ -166,7 +166,7 @@ Coolant temperature (°C) rises with load (throttle × rpm × torque map aggress
 "tire_compound": "hard" | "intermediate" | "soft_mud" | "paddle"         ("intermediate")
 "radiator_protection": "none" | "mesh_sleeves" | "rubber_covers"         ("none")   airflow ×1 / ×0.90 / ×0.75, clog gain ×1 / ×0.4 / ×0.1
 "cooling_package": "standard" | "high_pressure_cap" | "oversized_rad"    ("standard") cap: boil 128 °C; rad: cooling ×1.3, +3 kg, mud catch ×1.2
-"mud_prep_kit": bool                                                     (false)    mud pickup ×0.6, coolant-safe intake; −2.5 % power when moisture < 0.3
+"mud_prep_kit": bool                                                     (false)    mud pickup ×0.6; without it −3 % power in standing water (moisture > 0.8); with it −2.5 % power when moisture < 0.3
 "vision_system": "tear_offs_20" | "laminated_14" | "roll_off"            ("tear_offs_20") charges 20 / 14 / 40; tear-offs can waste 1–2 extra in rain; roll-off sees only 70 m ahead
 "spring_preload_offset": -5 .. 15 (mm)                                   (0)        +stiffness per mm; mud's weight softens the bike, preload cancels it
 ```
