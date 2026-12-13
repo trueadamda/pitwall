@@ -3,13 +3,48 @@
 // grid [rows][bins] as depth / 0.38 * 255, then the bump grid as bump * 255, then (v3, wear.grids) moisture * 255).
 // v3 frame fields (coolant, mud, stamina, goggles, clog, rain) and flag bits (8 pit, 16 steaming, 32 DNF) are read by name.
 
-export async function listEvents() {
+// Where events come from: the motocross server (window.MX_API, set by /config.js on the deployed site:
+// GET /api/events, /api/events/<id>/<file>, SPEC §18) or, with no server configured, the local folder
+// events/index.json + events/<id>/... (tools/serve.py generates the index from viewer/events/).
+const MX = String((typeof window !== "undefined" && window.MX_API) || "").replace(/\/$/, "");
+export const SOURCE = MX ? "server" : "local";
+
+function normEvent(e) {
+  if (typeof e === "string") return { id: e };
+  const o = { ...e };
+  o.id = String(o.id ?? o.event ?? o.name ?? "");
+  if (o.track && typeof o.track === "object") o.track = o.track.name || "";
+  if (o.weather && typeof o.weather === "object") o.weather = o.weather.preset || "";
+  if (o.winner && typeof o.winner === "object") o.winner = o.winner.name || o.winner.user || "";
+  return o;
+}
+async function localIndex() {
   try {
     const r = await fetch("events/index.json", { cache: "no-store" });
     if (!r.ok) return [];
     const j = await r.json();
-    return (j.events || j).map((e) => (typeof e === "string" ? { id: e } : e));
+    return (j.events || j).map(normEvent);
   } catch { return []; }
+}
+// newest first: [{id, created, track, weather, winner, ...}]
+export async function listEvents() {
+  if (MX) {
+    try {
+      const r = await fetch(MX + "/api/events", { cache: "no-store" });
+      if (r.ok) { const j = await r.json(); return (Array.isArray(j) ? j : j.events || []).map(normEvent).filter((e) => e.id); }
+    } catch {}
+  }
+  return localIndex();
+}
+// base URL of an event's files
+export function eventBase(id) {
+  return MX ? `${MX}/api/events/${encodeURIComponent(id)}/` : `events/${encodeURIComponent(id)}/`;
+}
+// event.json alone (results pages)
+export async function loadEventJson(id) {
+  const r = await fetch(eventBase(id) + "event.json", { cache: "no-store" });
+  if (!r.ok) throw new Error("event " + id + ": " + r.status);
+  return r.json();
 }
 
 async function bin(url, onProgress) {
@@ -98,8 +133,8 @@ export class Moto {
 }
 
 export async function loadEvent(id, onProgress = () => {}) {
-  const base = `events/${encodeURIComponent(id)}/`;
-  const ev = await (await fetch(base + "event.json", { cache: "no-store" })).json();
+  const base = eventBase(id);
+  const ev = await loadEventJson(id);
   const motos = [];
   const parts = ev.motos.length * 2;
   let done = 0;

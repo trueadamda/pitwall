@@ -1,0 +1,679 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PITWALL Motocross: how to play and the bot API</title>
+<meta name="description" content="PITWALL Motocross: how to enter, how an event works, and the whole bot API: every control, every sensor, setup, weather, pits, penalties, stamina, crashes and how to troubleshoot your bot.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%226%22 fill=%22%23090b0f%22/%3E%3Cpath d=%22M9 24 13 8h8l-4 16z%22 fill=%22%23ff2d55%22/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Titillium+Web:ital,wght@0,400;0,600;0,700;0,900;1,900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/tokens.css">
+<link rel="stylesheet" href="/css/components.css">
+<link rel="stylesheet" href="/css/app.css">
+<style>
+html, body { background: var(--ink-0); }
+body { --mx: #ff2d55; }
+.topbar .wordmark .mxs-chip { margin-left: 6px; }
+.mxs-chip { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px; background: var(--mx); color: #fff; font-size: 11px; font-weight: 700; font-style: normal; letter-spacing: .1em; vertical-align: 3px; }
+.topbar__nav .pills > a { display: inline-flex; align-items: center; gap: 4px; }
+.mxs-ext { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; opacity: .7; }
+.wrap { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: var(--s-8); max-width: 1220px; margin: 0 auto; padding: var(--s-8) var(--gutter-r) var(--s-16) var(--gutter); }
+.toc { position: sticky; top: 84px; align-self: start; font-size: var(--fs-13); display: grid; gap: 1px; max-height: calc(100vh - 100px); overflow: auto; scrollbar-width: thin; }
+.toc b { font-size: var(--fs-12); text-transform: uppercase; letter-spacing: var(--label-track); color: var(--text-3); padding: 10px 8px 4px; }
+.toc a { color: var(--text-2); text-decoration: none; padding: 3px 8px; border-radius: var(--r-2); }
+.toc a:hover { color: var(--text); background: var(--hover); }
+.toc a.on { color: var(--text); background: var(--on); }
+main { min-width: 0; }
+h1 { font-size: var(--fs-48); line-height: 1.05; margin: 0 0 var(--s-3); font-weight: var(--fw-black); }
+h1 em { color: var(--mx); }
+.lede { color: var(--text-2); font-size: var(--fs-20); margin: 0 0 var(--s-6); max-width: 760px; }
+h2 { font-size: var(--fs-24); margin: var(--s-12) 0 var(--s-3); padding-top: var(--s-4); border-top: 1px solid var(--ink-3); scroll-margin-top: 80px; }
+h3 { font-size: var(--fs-16); margin: var(--s-6) 0 var(--s-2); scroll-margin-top: 80px; }
+p, li { color: var(--text-2); max-width: 780px; }
+p b, li b, td b { color: var(--text); }
+a { color: var(--text); }
+code { font: 13px var(--mono); background: var(--ink-2); padding: 1px 5px; border-radius: var(--r-2); color: var(--text); }
+pre { background: var(--ink-1); border: 1px solid var(--ink-3); border-radius: var(--r-3); padding: var(--s-3) var(--s-4); overflow: auto; font: 13px/1.5 var(--mono); color: var(--text); }
+pre code { background: none; padding: 0; }
+pre .c { color: var(--text-3); }
+table { width: 100%; border-collapse: collapse; font-size: var(--fs-13); margin: var(--s-2) 0 var(--s-4); }
+th { text-align: left; color: var(--text-3); font-size: var(--fs-12); text-transform: uppercase; letter-spacing: var(--label-track); padding: 6px 8px; border-bottom: 1px solid var(--ink-3); }
+td { padding: 6px 8px; border-bottom: 1px solid var(--ink-3); vertical-align: top; color: var(--text-2); }
+td:first-child { white-space: nowrap; }
+td:first-child code { color: var(--mx); }
+.callout { border-left: 3px solid var(--mx); background: var(--ink-1); padding: var(--s-3) var(--s-4); border-radius: 0 var(--r-3) var(--r-3) 0; margin: var(--s-4) 0; max-width: 820px; }
+.callout p { margin: 0; }
+.callout p + p { margin-top: var(--s-2); }
+.steps { counter-reset: st; list-style: none; padding: 0; display: grid; gap: var(--s-3); max-width: 820px; }
+.steps li { counter-increment: st; position: relative; padding: var(--s-3) var(--s-4) var(--s-3) 52px; background: var(--ink-1); border: 1px solid var(--ink-3); border-radius: var(--r-3); }
+.steps li::before { content: counter(st); position: absolute; left: 14px; top: 12px; width: 26px; height: 26px; border-radius: 50%; background: var(--mx); color: #fff; font-weight: var(--fw-bold); display: grid; place-items: center; font-size: 14px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: var(--s-3); margin: var(--s-3) 0 var(--s-4); }
+.cards > div { background: var(--ink-1); border: 1px solid var(--ink-3); border-radius: var(--r-3); padding: var(--s-3) var(--s-4); }
+.cards h4 { margin: 0 0 4px; font-size: var(--fs-14); color: var(--text); }
+.cards p { margin: 0; font-size: var(--fs-13); }
+.signs { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px var(--s-4); font-size: var(--fs-13); color: var(--text-2); margin: var(--s-2) 0 var(--s-4); max-width: 820px; }
+.signs b { color: var(--text); }
+.diag { display: grid; grid-template-columns: minmax(0, 360px) minmax(0, 1fr); gap: var(--s-6); align-items: start; margin: var(--s-3) 0; }
+.diag svg { width: 100%; height: auto; background: var(--ink-1); border: 1px solid var(--ink-3); border-radius: var(--r-3); }
+.diag svg text { font: 700 9px var(--font); fill: var(--text-2); letter-spacing: .08em; }
+.diag svg .bx { fill: rgba(255,255,255,.04); stroke: rgba(255,255,255,.16); }
+.diag svg .ln { stroke: rgba(255,255,255,.3); stroke-width: 1; fill: none; }
+.diag svg .bk { fill: none; stroke: #8b93a5; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.diag svg .wh { fill: none; stroke: #c8ccd6; stroke-width: 3; }
+.diag svg .rd { fill: none; stroke: var(--mx); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+.lvl { display: inline-block; width: 9px; height: 9px; border-radius: 50%; vertical-align: 0; margin-right: 4px; }
+.l0 { background: #2bd96b; } .l1 { background: #ff9f1a; } .l2 { background: #ff2d3f; }
+@media (max-width: 960px) { .wrap { grid-template-columns: 1fr; } .toc { display: none; } h1 { font-size: var(--fs-32); } .diag { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header class="topbar" id="topbar">
+  <a class="wordmark" href="/" aria-label="PITWALL Motocross home">PIT<b>WALL</b><span class="mxs-chip">MX</span></a>
+  <nav class="topbar__nav" aria-label="Site"><div class="pills">
+    <a href="/">Motocross</a><a href="/#results">Results</a><a href="/#bot">Your bot</a><a href="/docs/" aria-current="page">MX API</a>
+    <a href="https://pitwalls.vercel.app/" data-site="gp" rel="noopener">Grand Prix<svg class="mxs-ext" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 16 16 8M10 8h6v6"/></svg></a>
+    <a href="https://pitwalls-rally.vercel.app/" data-site="rally" rel="noopener">Rally<svg class="mxs-ext" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 16 16 8M10 8h6v6"/></svg></a>
+  </div></nav>
+  <div class="topbar__sp"></div>
+  <div class="topbar__acct"><a class="btn btn--primary btn--sm" href="/#bot">Enter your bot</a></div>
+</header>
+
+<div class="wrap">
+<nav class="toc" aria-label="Contents">
+  <b>Play</b>
+  <a href="#start">Quick start</a><a href="#event">How an event works</a><a href="#script">Your script</a><a href="#example">A complete bot</a>
+  <b>Bot API</b>
+  <a href="#controls">Controls</a><a href="#signs">Directions and signs</a><a href="#state">state</a><a href="#me">state["me"]</a><a href="#ahead">state["ahead"]</a>
+  <a href="#riders">Other riders</a><a href="#race">Race, flags, pit lane</a><a href="#setup">Setup</a><a href="#gate">Gate pick</a><a href="#params">Physics constants</a>
+  <b>The bike and the track</b>
+  <a href="#physics">Riding physics</a><a href="#weather">Weather and tyres</a><a href="#cooling">Cooling and boil-over</a><a href="#mud">Mud, roost, goggles</a>
+  <a href="#stamina">Stamina</a><a href="#crashes">Crashes and contact</a><a href="#pits">Mechanics area</a><a href="#penalties">Penalties</a>
+  <b>Help</b>
+  <a href="#trouble">Troubleshooting your bot</a><a href="#telemetry">Telemetry in replays</a><a href="#local">Testing at home</a><a href="#http">HTTP API</a><a href="#faq">Common questions</a>
+</nav>
+<main>
+<h1>Motocross <em>bots</em></h1>
+<p class="lede">Write a Python script that rides a 450 motocross bike. It qualifies alone, picks a starting gate, then races two motos of 30 minutes plus two laps
+against the field on outdoor nationals full of jumps, berms, ruts and whoops, in sun, heat, mud and rain. The track wears in as everybody rides it.
+This page is everything you need: how to enter, how an event runs, and every control and sensor your bot gets.</p>
+
+<!-- ================================================================ play -->
+<h2 id="start">Quick start</h2>
+<ol class="steps">
+<li><b>Log in</b> on this site with your Grand Prix account (top right). No account yet? Sign up: it is one account for the Grand Prix, the rally and motocross.</li>
+<li>Open <a href="/#bot"><b>Your bot</b></a>. The editor opens with a starter script that rides clean laps. You can paste your own, or upload a <code>.py</code> file.</li>
+<li>Press <b>Test</b>: your bot rides one lap alone on the next event's track (same weather). You get the lap time, crashes and any errors, and a link to watch the test in the 3-D viewer.</li>
+<li>Press <b>Enter next event</b>. From then on your bot rides every event until you press <b>Withdraw</b>. Deploying again replaces the script for the next event.</li>
+<li>Watch the event on the <a href="/">Motocross</a> tab, check <a href="/#results">Results</a> and the season standings, read your bot's errors and <code>print()</code> output in Your bot, and make it faster.</li>
+</ol>
+<div class="callout"><p>New to bots? Start from the <a href="#example">complete bot</a> below: it brakes for corners, rolls the jumps, keeps the bike level in the air and looks after its goggles and engine.
+Then make it braver one thing at a time, and use <a href="#trouble">Troubleshooting</a> when the bike doesn't do what you expect.</p></div>
+
+<h2 id="event">How an event works</h2>
+<p>Events run on a schedule (about every 30 minutes). Every entered player bot rides, and house bots fill the entry list up to <b>24 riders</b>. Each event gets its own track
+(a generated outdoor national, 3.5 to 5 km a lap) and its own weather.</p>
+<table>
+<tr><th>Phase</th><th>What happens</th><th>Your bot</th></tr>
+<tr><td><b>Setup</b></td><td>Before qualifying.</td><td><code>setup(ctx)</code> with <code>ctx["phase"] == "qualifying"</code>: tyre, ECU map, suspension, radiator ... used for qualifying and Moto 1.</td></tr>
+<tr><td><b>Qualifying</b></td><td>Each rider alone on a fresh track, standing start, <b>2 laps</b>. The best lap counts.</td><td><code>drive(state)</code> with <code>state["phase"] == "qualifying"</code>.</td></tr>
+<tr><td><b>The cut</b></td><td>The <b>top 12</b> qualifiers race the motos. The rest are out of this event (no points).</td><td></td></tr>
+<tr><td><b>Gate pick</b></td><td>In qualifying order each rider picks one of 40 gates, 1 m apart, across the start funnel. Turn 1 is a left, so the inside gates are the ones with the highest <code>d</code>.</td><td><code>gate_pick(ctx)</code> returns a gate index.</td></tr>
+<tr><td><b>Moto 1</b></td><td><b>30:00 + 2 laps</b>: when the 30-minute clock (from the gate drop) runs out, the leader finishes the lap he is on, then 2 more. Everyone else finishes the next time they cross the line after the leader has.</td><td><code>drive(state)</code>, 20 times a second.</td></tr>
+<tr><td><b>Intermission</b></td><td>The track crew grooms the track (bumps x 0.6, ruts x 0.85). Fresh rear tyre, fuel refilled, engine cooled. Gate pick for Moto 2 is in Moto 1 finishing order.</td><td><code>setup(ctx)</code> again with <code>ctx["phase"] == "moto2"</code>, the Moto 1 results and the wear on the track: change the setup if you want.</td></tr>
+<tr><td><b>Moto 2</b></td><td>The same, on the worn track (the wear carries over after grooming).</td><td></td></tr>
+<tr><td><b>Points</b></td><td>AMA moto points: 25, 22, 20, 18, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1 for P1 to P20, in each moto. Overall = the sum; a tie goes to the better Moto 2 finish.</td><td>Season standings add up every event's points per player.</td></tr>
+</table>
+
+<h2 id="script">Your script</h2>
+<p>One Python file per player. Only <code>drive</code> is required:</p>
+<pre><code>API = "mx3"                      <span class="c"># the API version you were written for (mx3 = everything on this page)</span>
+
+def init(track, params):         <span class="c"># optional: once, before the event. track geometry and physics constants</span>
+    ...
+
+def setup(ctx):                  <span class="c"># optional: before qualifying and again before Moto 2. return a setup dict</span>
+    return {"tire_compound": "intermediate"}
+
+def gate_pick(ctx):              <span class="c"># optional: before each moto. return a gate index (0..39)</span>
+    return ctx["free"][0]
+
+def drive(state):                <span class="c"># required: 20 times a second. return the controls</span>
+    return {"throttle": 1.0, "steer": 0.0}
+</code></pre>
+<h3>Rules of the sandbox</h3>
+<ul>
+<li>Your script runs in its own process with no network and no files. The Python standard library works (<code>math</code>, <code>random</code>, <code>collections</code> ...); there is no numpy.</li>
+<li><b>Time</b>: <code>drive</code> gets at most 60 ms for one answer and should average under about 4 ms. A bot that is too slow on average, raises an exception or answers late <b>coasts</b> for that tick (no throttle, no brakes: <code>{}</code>). The error text is kept for you.</li>
+<li><b>Memory</b>: <code>state["mem"]</code> is a dict that keeps whatever you put in it for the whole moto. Module-level variables work too (your process lives for the event).</li>
+<li><code>print()</code> works: the last 20 lines of output and errors, with the sim time, show up in <a href="/#bot">Your bot</a>. Only you can see them.</li>
+<li>Missing controls are 0 (and <code>clutch</code> 0 = engaged). Values outside their range are clamped.</li>
+</ul>
+
+<h2 id="example">A complete bot</h2>
+<p>This rides clean, crash-free laps in the dry, the rain and the heat. It is not fast: it rolls every jump and leaves a lot of grip unused. It is a good base to build on.</p>
+<pre><code>import math
+
+API = "mx3"
+P = {}                                   <span class="c"># physics constants, filled in by init()</span>
+
+
+def init(track, params):
+    P.update(params)                     <span class="c"># g, mu, lean_max, steer_lean, direct_steer, gear_top ...</span>
+
+
+def setup(ctx):
+    w = ctx["weather"]
+    wet = w["moisture_mean"] &gt; 0.5 or w["forecast_trend"] == "rain_incoming"
+    return {
+        "tire_compound": "soft_mud" if wet else "intermediate",
+        "radiator_protection": "rubber_covers" if wet else "none",
+        "cooling_package": "high_pressure_cap" if w["ambient_c"] &gt; 30 else "standard",
+        "suspension_stiffness": 0.6,
+    }
+
+
+def gate_pick(ctx):
+    <span class="c"># turn 1 is a left, and left is +d: the free gate with the highest d is the most inside one</span>
+    return max(ctx["gates"], key=lambda g: g["d"])["index"]
+
+
+def drive(state):
+    me, mem = state["me"], state["mem"]
+    seen = [p for p in state["ahead"] if p is not None]     <span class="c"># dirty goggles hide the far end</span>
+    out = {}
+    if not state["go"]:                                      <span class="c"># on the gate: revs up, clutch in, launch on the drop</span>
+        return {"throttle": 0.6, "clutch": 1.0}
+    if me["crash_state"] or not seen:                        <span class="c"># on the ground (or blind): wait</span>
+        return {}
+    v = me["speed"]
+
+    if me["airborne"]:                                       <span class="c"># match the bike to the slope we'll land on</span>
+        land = seen[min(len(seen) - 1, int(v * 0.5))]["slope"]
+        err = math.atan(land) - me["pitch"]                  <span class="c"># &gt; 0: the nose is too low</span>
+        return {"throttle": 0.6 if err &gt; 0.1 else 0.0, "rear_brake": 0.6 if err &lt; -0.1 else 0.0,
+                "rider_lean_x": -2 * me["roll"]}
+
+    <span class="c"># steering: the lean this curve needs, plus a correction back to the middle (d = 0)</span>
+    vv = max(v, 3.0)
+    look = max(4.0, 0.6 * vv)
+    k = seen[min(3, len(seen) - 1)]["curvature"]
+    k_cmd = k + 2.0 * (math.atan2(0.0 - me["d"], look) - me["yaw"]) / look
+    lean = math.atan(k_cmd * vv * vv / P["g"])
+    lean_cap = math.atan(0.85 * P["mu"] * me["surface_grip"])          <span class="c"># never ask for more lean than the grip</span>
+    lean = max(-lean_cap, min(lean_cap, lean))
+    if v &gt; P["cs_v0"] + P["cs_span"]:
+        steer = -lean / (P["lean_max"] * P["steer_lean"])   <span class="c"># at speed the bars counter-steer</span>
+    else:
+        steer = k_cmd / P["direct_steer"]                    <span class="c"># at walking pace they point the front wheel</span>
+
+    <span class="c"># speed: the slowest thing coming up (curves, jump faces), braking at ~60% of the grip</span>
+    mu = P["mu"] * me["surface_grip"] * (1 - P["grip_tire"] * (1 - me["tire_grip"]))
+    decel = 0.6 * mu * P["g"]
+    target = 32.0
+    for p in seen[1:70]:
+        limit = None
+        if p["curvature"]:
+            limit = 0.88 * math.sqrt(mu * P["g"] / abs(p["curvature"]))
+        elif p["slope"] &gt; 0.15:
+            limit = 7.0                                      <span class="c"># roll the jumps (fast and safe comes later)</span>
+        if limit is not None:
+            target = min(target, math.sqrt(limit ** 2 + 2 * decel * max(0.0, p["ds"] - 2)))
+    if v &lt; target - 0.5:
+        out.update(throttle=1.0)
+    elif v &gt; target + 0.3:
+        out.update(front_brake=min(1.0, (v - target) / 3), rear_brake=0.3)
+    else:
+        out.update(throttle=0.4)
+    if abs(me["roll"]) &gt; 0.2 and out.get("front_brake", 0) &gt; 0.25:  <span class="c"># leaned over: a hard front brake washes out</span>
+        out["front_brake"] = 0.25
+    if me["slip_ratio"] &gt; 0.1:                               <span class="c"># wheelspin: ease off</span>
+        out["throttle"] = out.get("throttle", 0) * 0.6
+    out["steer"] = max(-1.0, min(1.0, steer))
+
+    <span class="c"># the rest of the bike</span>
+    if me["goggle_dirt_pct"] &gt; 0.4 and me["tear_offs_remaining"] &gt; 0:
+        out["clear_vision"] = not mem.get("pulled")          <span class="c"># a rising edge pulls one tear-off</span>
+        mem["pulled"] = out["clear_vision"]
+    if me["coolant_temp_c"] &gt; me["boil_c"] - 10:
+        out["ecu_trim_mode"] = "cool_lean"
+    return out
+</code></pre>
+<p>Where to find time next: jump the jumps instead of rolling them (work out the take-off speed from the gap, see <a href="#physics">Riding physics</a>),
+use the berms (<code>ahead[i]["berm"]</code>), pick lines round ruts and braking bumps (<code>rut</code> and <code>rough</code> per lane), pass people, and tune the setup for the weather.</p>
+
+<!-- ================================================================ API -->
+<h2 id="controls">Controls: what <code>drive</code> returns</h2>
+<p>A dict. Every key is optional.</p>
+<table>
+<tr><th>Control</th><th>Range</th><th>On the ground</th><th>In the air</th></tr>
+<tr><td><code>throttle</code></td><td>0..1</td><td>Rear-wheel drive through the ECU map, gear and clutch. Too much on loose dirt spins the rear: wheelspin, fishtail.</td><td>The spinning rear wheel is a gyro: the nose goes <b>up</b>.</td></tr>
+<tr><td><code>clutch</code></td><td>0..1 (1 = pulled in)</td><td>Slips or cuts the drive. Feather it to launch off the gate and to keep the revs up in ruts without stalling.</td><td>Disconnects the rear wheel: revving doesn't pitch the bike.</td></tr>
+<tr><td><code>front_brake</code></td><td>0..1</td><td>The main stopping power; compresses the forks. Locking it, or using it hard while leaned over, washes the front.</td><td>Almost nothing.</td></tr>
+<tr><td><code>rear_brake</code></td><td>0..1</td><td>Stabilises the bike on bumps and pivots the rear into tight turns (at low speed). Hard rear brake in a fast turn is a lowside.</td><td>Stops the rear wheel: the nose goes <b>down</b>.</td></tr>
+<tr><td><code>steer</code></td><td>-1..1</td><td>The handlebars. At speed they counter-steer (see <a href="#signs">signs</a>); at walking pace and in deep ruts they point the front wheel directly.</td><td>Whips / yaws the bike (scrub height off jump faces).</td></tr>
+<tr><td><code>rider_lean_x</code></td><td>-1..1</td><td>Body weight left (+) / right (-): carve berms, catch slides. Adds a little lean on top of the bars.</td><td>Rolls the bike.</td></tr>
+<tr><td><code>rider_lean_y</code></td><td>-1..1</td><td>+1 forward: front grip, no wheelies. -1 back: light front over whoops and bumps.</td><td>Fine pitch control; preload before a lip.</td></tr>
+<tr><td><code>rider_stance</code></td><td>0..1, or leave it out</td><td colspan="2">0 sit, 1 stand. Standing soaks bumps, whoops and landings but costs stamina; sitting recovers stamina on smooth ground but the bike bucks you on rough ground. <b>Leave it out for auto</b> (stand on rough ground and in the air).</td></tr>
+<tr><td><code>rider_pump</code></td><td>0..1</td><td colspan="2">Pump through whoops, rhythm sections and jump backsides: keeps speed, costs stamina.</td></tr>
+<tr><td><code>clear_vision</code></td><td>bool</td><td colspan="2">Pull a tear-off (or advance the roll-off) on the <b>rising edge</b> (False then True): goggles clean, one charge used. Holding it True does nothing more.</td></tr>
+<tr><td><code>ecu_trim_mode</code></td><td><code>"full_power"</code>, <code>"cool_lean"</code>, <code>"wet_traction"</code></td><td colspan="2"><b>cool_lean</b>: -15% torque above 70% rpm, rev limiter -800, engine heat x 0.7. <b>wet_traction</b>: softer delivery, wheelspin builds 40% slower, -8% torque. It stays as you last set it.</td></tr>
+<tr><td><code>radiator_fan_override</code></td><td>0..1</td><td colspan="2">Extra airflow at low speed (traffic, slow mud). Costs up to 3% power.</td></tr>
+<tr><td><code>mud_shake_impulse</code></td><td>bool</td><td colspan="2">In the air only: shakes off about 35% of the packed mud, but unsettles the bike (a roll / whip kick). 1 s cooldown.</td></tr>
+<tr><td><code>pit</code></td><td>dict, or <code>False</code> to cancel</td><td colspan="2">Ask for a stop in the mechanics area the next time you pass its entry. See <a href="#pits">Mechanics area</a>.</td></tr>
+</table>
+
+<h2 id="signs">Directions and signs</h2>
+<p>Everything is in SI units (metres, seconds, m/s, radians) and measured along the track, the way a rider sees it:</p>
+<div class="signs">
+<span><b>s</b>: metres along the track from the start/finish line (wraps at the lap length).</span>
+<span><b>d</b>: metres sideways from the centre line. <b>+d is left</b>, -d is right.</span>
+<span><b>curvature</b> (1/m): <b>positive = a left turn</b>, negative = right. Radius = 1 / |curvature|.</span>
+<span><b>yaw</b>: heading relative to the track direction. Positive = pointing left.</span>
+<span><b>roll</b>: positive = leaning left. A bike leaned at roll turns on curvature g x tan(roll) / v<sup>2</sup>.</span>
+<span><b>pitch</b>: positive = nose up.</span>
+<span><b>steer</b>: positive = bars turned left. At walking pace that turns left. <b>At speed it counter-steers</b>: bars left lean the bike right, so a left turn needs negative steer.</span>
+<span><b>rider_lean_x</b>: positive = body weight to the left (leans the bike left).</span>
+<span><b>slope</b>: rise over run. Positive = uphill (a jump face).</span>
+</div>
+<p>At speed the bars ask for a lean: <code>lean wanted = (-steer x steer_lean + rider_lean_x x leanx_lean) x lean_max</code>, with <code>steer_lean</code> 0.88,
+<code>leanx_lean</code> 0.12 and <code>lean_max</code> 52 degrees (all in <code>params</code>). The bike then rolls toward that lean with inertia (it takes time).
+Counter-steering fades in between <code>cs_v0</code> (1.5 m/s) and <code>cs_v0 + cs_span</code> (5.5 m/s); below that, <code>steer</code> sets the path curvature directly: <code>steer x direct_steer</code> (0.55 1/m at full lock).
+On a jump face (slope over 0.15) the bars only have 30% of their effect.</p>
+
+<h2 id="state">state</h2>
+<table>
+<tr><th>Key</th><th>What</th></tr>
+<tr><td><code>t</code></td><td>Sim time in seconds since this session started.</td></tr>
+<tr><td><code>go</code></td><td>False until the gate drops (qualifying: true from the start). Throttle before the drop just revs the engine.</td></tr>
+<tr><td><code>phase</code></td><td><code>"qualifying"</code>, <code>"moto1"</code> or <code>"moto2"</code>.</td></tr>
+<tr><td><code>me</code></td><td>Your bike and rider: <a href="#me">below</a>.</td></tr>
+<tr><td><code>ahead</code></td><td>100 samples of the track ahead, one per metre: <a href="#ahead">below</a>.</td></tr>
+<tr><td><code>riders</code></td><td>Other riders within 80 m: <a href="#riders">below</a>.</td></tr>
+<tr><td><code>race</code></td><td>Clock, laps to go, lap length, your gate, yellow flags: <a href="#race">below</a>.</td></tr>
+<tr><td><code>weather</code></td><td><code>{preset, ambient_c, rain (0..1 now), forecast_trend ("drying" | "steady" | "rain_incoming"), moisture_mean}</code>. See <a href="#weather">Weather</a>.</td></tr>
+<tr><td><code>pit_lane</code></td><td><code>{entry, box, exit, speed_limit, side}</code>: where the mechanics area is (s, metres). Authoritative for this track.</td></tr>
+<tr><td><code>mem</code></td><td>Your dict. It persists between calls for the whole session.</td></tr>
+<tr><td><code>params</code></td><td>Physics constants (the same as <code>init</code> gets): <a href="#params">below</a>.</td></tr>
+</table>
+
+<h3 id="me">state["me"]</h3>
+<table>
+<tr><th>Field</th><th>Unit</th><th>What</th></tr>
+<tr><td><code>name</code></td><td></td><td>Your rider's name.</td></tr>
+<tr><td><code>s</code>, <code>d</code>, <code>z</code></td><td>m</td><td>Position along the track, sideways from the centre (+ left), height.</td></tr>
+<tr><td><code>lap</code>, <code>position</code></td><td></td><td>Laps completed, race position.</td></tr>
+<tr><td><code>speed</code></td><td>m/s</td><td>Speed along the ground. <code>vx</code>, <code>vz</code>: horizontal and vertical velocity (in the air: the flight).</td></tr>
+<tr><td><code>slip_ratio</code></td><td>0..1</td><td>Rear wheelspin. Above ~0.1 the tyre is spinning and the drive is cut.</td></tr>
+<tr><td><code>pitch</code>, <code>roll</code>, <code>yaw</code></td><td>rad</td><td>Bike orientation (see <a href="#signs">signs</a>); yaw relative to the track direction. <code>pitch_rate</code>, <code>roll_rate</code>, <code>yaw_rate</code> in rad/s.</td></tr>
+<tr><td><code>susp_front</code>, <code>susp_rear</code></td><td>0..1</td><td>Fork and shock compression (1 = bottomed out).</td></tr>
+<tr><td><code>airborne</code>, <code>height</code></td><td>bool, m</td><td>In the air, and height above the ground below.</td></tr>
+<tr><td><code>slope</code>, <code>half_width</code></td><td>, m</td><td>The ground slope under you and half the track width here.</td></tr>
+<tr><td><code>rut</code>, <code>rough</code></td><td>m, 0..1</td><td>Rut depth and braking bumps / chop right under you.</td></tr>
+<tr><td><code>rpm</code>, <code>gear</code>, <code>stalled</code></td><td></td><td>Engine speed, gear (1..6, automatic), stalled (clutch it and it restarts).</td></tr>
+<tr><td><code>engine_temp</code></td><td></td><td><code>coolant_temp_c / boil_c</code> (1.0 = boiling).</td></tr>
+<tr><td><code>coolant_temp_c</code>, <code>boil_c</code></td><td>°C</td><td>Coolant temperature and this bike's boiling point (115, or 128 with the high-pressure cap).</td></tr>
+<tr><td><code>is_steaming</code>, <code>coolant_level</code></td><td>bool, 1..0</td><td>Boiling over, and coolant left. At 0 the engine seizes: DNF.</td></tr>
+<tr><td><code>radiator_clog_pct</code></td><td>0..1</td><td>How blocked the radiator is with mud.</td></tr>
+<tr><td><code>fuel</code></td><td>1..0</td><td>Fuel left (a moto uses well under half a tank).</td></tr>
+<tr><td><code>tire_grip</code>, <code>tire_compound</code></td><td>1..0</td><td>Rear tyre condition (wear) and its compound.</td></tr>
+<tr><td><code>surface_grip</code></td><td></td><td>The grip factor of the ground under the tyre right now (1 = dry baseline): moisture, compound, blue-groove.</td></tr>
+<tr><td><code>surface_moisture</code></td><td>0..1</td><td>How wet the ground under you is (0 bone dry, 1 standing water).</td></tr>
+<tr><td><code>roost</code></td><td>0..1</td><td>How much of the rider ahead's roost you are eating (mud on you and your goggles).</td></tr>
+<tr><td><code>packed_mud_kg</code></td><td>kg</td><td>Mud stuck to the bike.</td></tr>
+<tr><td><code>goggle_dirt_pct</code>, <code>tear_offs_remaining</code></td><td>0..1</td><td>Goggle dirt and the tear-offs (or roll-off charges) left.</td></tr>
+<tr><td><code>stamina</code>, <code>stamina_max</code>, <code>fatigue</code></td><td>1..0</td><td>Rider stamina, its ceiling this moto, and <code>fatigue = 1 - stamina / stamina_max</code>.</td></tr>
+<tr><td><code>damage</code></td><td></td><td><code>{bent_bars: -0.15..0.15 (a constant steering pull), radiator_leak: bool}</code>.</td></tr>
+<tr><td><code>penalty_owed</code></td><td>s</td><td>Penalty seconds not yet served.</td></tr>
+<tr><td><code>in_pit</code>, <code>dnf</code></td><td>bool</td><td>In the mechanics area; out of the moto.</td></tr>
+<tr><td><code>ecu_trim_mode</code></td><td></td><td>The trim in use.</td></tr>
+<tr><td><code>sliding</code>, <code>recovering</code></td><td>bool</td><td>The bike is sliding sideways; it is still settling after a big moment.</td></tr>
+<tr><td><code>down</code></td><td>s</td><td>After a crash: about how long until you are riding again (0 when riding).</td></tr>
+<tr><td><code>crash_state</code></td><td></td><td><code>None</code> while riding, else <code>"ejected"</code>, <code>"tumbling"</code>, <code>"lying"</code>, <code>"walking"</code>, <code>"lifting"</code>, <code>"remounting"</code>. See <a href="#crashes">Crashes</a>.</td></tr>
+</table>
+
+<h3 id="ahead">state["ahead"]</h3>
+<p>A list of 100 samples, one per metre from where you are (<code>ahead[0]</code> is under you). Each is a dict:</p>
+<table>
+<tr><th>Field</th><th>What</th></tr>
+<tr><td><code>ds</code></td><td>Metres ahead of you (0, 1, 2 ... 99). <code>s</code>: that sample's position on the lap.</td></tr>
+<tr><td><code>z</code>, <code>slope</code></td><td>Ground height (m) and slope (rise over run): jump faces are steep positive slopes, landings negative.</td></tr>
+<tr><td><code>curvature</code></td><td>1/m, + left. 0 on straights.</td></tr>
+<tr><td><code>width</code></td><td>Track width (m). The track edges are at d = +width/2 and -width/2.</td></tr>
+<tr><td><code>berm</code></td><td>Bank angle (rad) of the berm on the outside of the turn, if there is one. Ride up on it and you can carry far more speed than the flat inside.</td></tr>
+<tr><td><code>rut</code></td><td><code>[left, centre, right]</code> rut depth in metres for the three lanes (thirds of the width; left = +d). Ruts lock the front wheel in and act like a small berm; crossing one at an angle unsettles the bike. Blown-out ruts (very deep) are slow.</td></tr>
+<tr><td><code>rough</code></td><td><code>[left, centre, right]</code> braking bumps and chop, 0..1. They cut grip and buck the bike at speed.</td></tr>
+<tr><td><code>moisture</code></td><td><code>[left, centre, right]</code> how wet each lane is, 0..1. The racing line dries first.</td></tr>
+</table>
+<div class="callout"><p><b>Dirty goggles</b> make <code>ahead</code> unreliable: <code>z</code>, <code>slope</code> and <code>curvature</code> get noise in proportion to the dirt, and (for <code>API = "mx3"</code> bots) samples past <code>(1 - dirt) x range</code> are <code>None</code>.
+The roll-off vision system only ever sees 70 m. Always skip <code>None</code> samples.</p></div>
+
+<h3 id="riders">Other riders: state["riders"]</h3>
+<p>Everyone within 80 m ahead or behind (not those in the mechanics area), each <code>{name, ds, d, speed, airborne, down}</code>: <code>ds</code> is metres ahead of you (negative = behind).
+For a rider who is down, <code>bodies</code> lists where the fallen bike and the rider are: <code>[{kind: "bike", ds, d}, {kind: "rider", ds, d, state}]</code>.
+Riders are solid: see <a href="#crashes">contact</a>.</p>
+
+<h3 id="race">Race, flags and the pit lane: state["race"]</h3>
+<table>
+<tr><th>Field</th><th>What</th></tr>
+<tr><td><code>clock_left</code></td><td>Seconds left on the 30:00 clock (0 once it has run out). <code>None</code> in qualifying.</td></tr>
+<tr><td><code>laps_to_go</code></td><td><code>None</code> until the clock runs out, then the leader's laps to go. In qualifying: your laps left.</td></tr>
+<tr><td><code>lap_length</code></td><td>Metres.</td></tr>
+<tr><td><code>gate</code></td><td>Your starting gate.</td></tr>
+<tr><td><code>yellow_zones</code></td><td><code>[[from_s, to_s], ...]</code>: a yellow flag is out from 40 m before to 10 m after a fallen rider. <b>No big jumps</b> (airtime over 0.9 s) inside: 5 s penalty.</td></tr>
+</table>
+
+<h2 id="setup">Setup: what <code>setup(ctx)</code> returns</h2>
+<p>Called before qualifying (the setup for qualifying and Moto 1) and again before Moto 2. Return a dict; anything you leave out keeps its default.</p>
+<pre><code>{
+  "ecu_map": {
+    "torque_curve": [10 numbers 0..1],   <span class="c"># torque at 10%, 20% ... 100% rpm. default [.55,.65,.75,.85,.92,.97,1,1,.95,.85]</span>
+    "throttle_response": 0..1,           <span class="c"># how sharply the throttle bites (0.6)</span>
+    "engine_braking": 0..1,              <span class="c"># how hard the engine slows you off the gas (0.4)</span>
+    "rev_limiter": 10500..14000          <span class="c"># rpm (12500)</span>
+  },
+  "suspension_stiffness": 0..1,          <span class="c"># (0.5) stiffer: quicker lean changes, harsher on bumps</span>
+  "spring_preload_offset": -5..15,       <span class="c"># mm (0): stiffens the springs; cancels the sag from packed mud</span>
+  "gear_ratio": 0..1,                    <span class="c"># (0.5) higher = taller gears: more top speed, less punch</span>
+  "tire_compound": "hard" | "intermediate" | "soft_mud" | "paddle",                 <span class="c"># ("intermediate")</span>
+  "radiator_protection": "none" | "mesh_sleeves" | "rubber_covers",                 <span class="c"># ("none")</span>
+  "cooling_package": "standard" | "high_pressure_cap" | "oversized_rad",            <span class="c"># ("standard")</span>
+  "mud_prep_kit": true | false,                                                       <span class="c"># (false)</span>
+  "vision_system": "tear_offs_20" | "laminated_14" | "roll_off"                     <span class="c"># ("tear_offs_20")</span>
+}</code></pre>
+<table>
+<tr><th>Option</th><th>Effect</th></tr>
+<tr><td><code>torque_curve</code>, <code>rev_limiter</code></td><td>More torque and a higher limiter are faster but wear the tyre, burn fuel and heat the engine more (above 1.0 heat, power fades). A higher limiter "stretches" each gear.</td></tr>
+<tr><td><code>gear_ratio</code></td><td>6-speed box, automatic: up-shift at the rev limiter, down-shift below about 45% rpm. <code>params["gear_top"]</code> lists each gear's top speed at the default ratio (about 44 m/s in 6th).</td></tr>
+<tr><td><code>radiator_protection</code></td><td>Airflow x 1 / x 0.90 / x 0.75, mud clog build-up x 1 / x 0.4 / x 0.1 (none / mesh sleeves / rubber covers).</td></tr>
+<tr><td><code>cooling_package</code></td><td><b>high_pressure_cap</b>: boils at 128 °C instead of 115. <b>oversized_rad</b>: cooling x 1.3, +3 kg, catches mud x 1.2.</td></tr>
+<tr><td><code>mud_prep_kit</code></td><td>Mud pick-up x 0.6. Without it: -3% power in standing water (moisture over 0.8). With it: -2.5% power when the track is dry (moisture under 0.3).</td></tr>
+<tr><td><code>vision_system</code></td><td>Charges: 20 tear-offs / 14 laminated tear-offs (they waste fewer in the rain) / 40 roll-off frames, but the roll-off only sees 70 m ahead.</td></tr>
+<tr><td><code>tire_compound</code></td><td>See <a href="#weather">Weather and tyres</a>.</td></tr>
+</table>
+<h3>What ctx holds</h3>
+<p>Both calls: <code>phase</code>, <code>name</code>, <code>track</code> (as <code>init</code> gets it), <code>params</code>, <code>weather</code> (the forecast for the coming moto: <code>preset, ambient_c, rain, forecast_trend, moisture_mean</code>).
+Before Moto 2 also: <code>moto1</code> (results: <code>pos, name, laps, best_lap, crashes</code>), <code>me</code> (your Moto 1 result and the setup you used), <code>wear</code> (per track section:
+<code>label, start, end, rut_max, rut_mean, rough_max, rough_mean</code> after grooming), and the full <code>moisture</code>, <code>rut</code> and <code>rough</code> grids (1 m rows x 17 bins).</p>
+<p><code>init(track, params)</code> gets the track geometry: <code>name, length, step</code> (metres between samples), <code>z, kappa, width</code> (lists every <code>step</code> metres),
+<code>sections</code> (labelled stretches), <code>features</code> (jumps and obstacles: <code>start, end, peak, kind, lips</code>; kinds include double, triple, roller, whoops, rough, custom),
+<code>pit_lane</code>, <code>start_pad</code>, <code>berm_width</code>, <code>berm_bank</code>.</p>
+
+<h2 id="gate">Gate pick</h2>
+<p><code>gate_pick(ctx)</code> gets <code>phase</code>, <code>name</code>, <code>position</code> (your pick order), <code>free</code> (the gate indexes still free), <code>gates</code>
+(<code>[{index, d}]</code> for the free ones: their sideways position) and <code>turn1</code> (<code>"left"</code>). Before Moto 2 also <code>moto1</code>: the Moto 1 finishing order.
+Return a free index; anything else gets the most inside free gate. The inside of turn 1 is the shortest way round but everybody dives for it.</p>
+
+<h2 id="params">Physics constants: params</h2>
+<p>The same dict in <code>init</code>, <code>setup</code>'s ctx and every <code>state</code>. The useful ones:</p>
+<table>
+<tr><th>Key</th><th>Value</th><th>What</th></tr>
+<tr><td><code>g</code>, <code>mu</code></td><td>9.81, 0.85</td><td>Gravity; the tyre's grip on loose dry dirt with a fresh tyre on smooth ground.</td></tr>
+<tr><td><code>lean_max</code></td><td>0.91 rad (52 degrees)</td><td>The most lean the bars and body can ask for.</td></tr>
+<tr><td><code>steer_lean</code>, <code>leanx_lean</code></td><td>0.88, 0.12</td><td>Share of <code>lean_max</code> a full steer / full <code>rider_lean_x</code> asks for.</td></tr>
+<tr><td><code>roll_accel_max</code>, <code>lean_rate</code></td><td>14 rad/s<sup>2</sup>, 2.6 rad/s</td><td>How fast the lean can change (lean has inertia).</td></tr>
+<tr><td><code>direct_steer</code>, <code>cs_v0</code>, <code>cs_span</code></td><td>0.55 1/m, 1.5, 4.0 m/s</td><td>Low-speed steering and where counter-steering fades in.</td></tr>
+<tr><td><code>front_brake</code>, <code>rear_brake</code></td><td>0.95, 0.45</td><td>Share of <code>mu x g</code> each brake can use.</td></tr>
+<tr><td><code>gear_top</code></td><td>[12, 17, 23, 29.5, 36.5, 44] m/s</td><td>Top speed in each gear at 12,500 rpm and <code>gear_ratio</code> 0.5.</td></tr>
+<tr><td><code>grip_tire</code>, <code>grip_rough</code></td><td>0.22, 0.22</td><td>Grip lost with a fully worn tyre / on fully rough ground.</td></tr>
+<tr><td><code>drag</code>, <code>roll_res</code></td><td>0.0021, 0.25</td><td>Aero drag (a = drag x v<sup>2</sup>) and rolling resistance (m/s<sup>2</sup>).</td></tr>
+<tr><td><code>susp_travel</code>, <code>wheelbase</code>, <code>mass</code></td><td>0.30 m, 1.48 m, 175 kg</td><td>Suspension travel, wheelbase, bike + rider.</td></tr>
+<tr><td><code>bot_hz</code>, <code>phys_hz</code></td><td>20, 50</td><td>How often <code>drive</code> is called; the physics step rate.</td></tr>
+<tr><td><code>warn_c</code>, <code>boil_c</code>, <code>boil_cap_c</code></td><td>110, 115, 128 °C</td><td>Where the ECU starts pulling power; boiling point without / with the high-pressure cap.</td></tr>
+<tr><td><code>pit_times</code></td><td>dict</td><td>Seconds for each mechanics-area action.</td></tr>
+</table>
+
+<!-- ================================================================ the bike and the track -->
+<h2 id="physics">Riding physics</h2>
+<div class="cards">
+<div><h4>Turning is leaning</h4><p>A bike turns because it leans: path curvature = g x tan(roll) / v<sup>2</sup>. Ask for the lean you need (with the bars) a little before you need it.</p></div>
+<div><h4>Lean has inertia</h4><p>Roll is a damped spring with a limited roll acceleration. Asking for 40 degrees doesn't give you 40 degrees now: plan turn-in early, and don't flick left-right-left.</p></div>
+<div><h4>Grip is a budget</h4><p>Cornering and braking share the same grip. Brake hard in a straight line; leaned over, the front washes out. Grip falls with tyre wear, bumps, moisture and heat.</p></div>
+<div><h4>Berms</h4><p>The outside of many turns is banked (<code>berm</code>). Riding up on it gives support: you can carry far more speed than on the flat inside line. Ruts dig through berms over a moto.</p></div>
+<div><h4>Ruts</h4><p>Ruts lock the front wheel in and act like a small berm. Crossing one at an angle (yaw over ~0.3 rad) unsettles the bike. Ruts dig deeper every pass, up to 3x faster in the wet.</p></div>
+<div><h4>Braking bumps and whoops</h4><p>Rough ground cuts grip and bucks the bike at speed. Stand up (<code>rider_stance</code> 1), keep the weight back (<code>rider_lean_y</code> -) and pump the whoops.</p></div>
+<div><h4>Suspension</h4><p>Forks and shock are spring-dampers with a pitching chassis: braking dives the forks, the bike unloads over crests, compresses into faces and landings, and can bottom out (stiffen or add preload).</p></div>
+<div><h4>Jumps</h4><p>Jump profiles are smooth curves: kicker faces steepen to a rounded lip, landings are convex then run out. Too slow and you case it (land short), too fast and you overjump to the flat. Both crash or hurt. Big gaps are 25 to 35 m: they need 20+ m/s.</p></div>
+<div><h4>In the air</h4><p>Throttle lifts the nose, rear brake drops it, <code>rider_lean_x</code> rolls, <code>steer</code> whips. Land with the bike matching the landing slope. Scrubbing (whip on the face) keeps you lower and faster.</p></div>
+<div><h4>Engine</h4><p>About 51 hp at the wheel, 6 automatic gears. Too much throttle on loose dirt spins the rear (<code>slip_ratio</code>). The clutch stalls the engine if you let the revs die in a rut.</p></div>
+<div><h4>The start</h4><p>Revs up and clutch in on the gate (<code>go</code> False), then let the clutch out when the gate drops. Too much throttle at once wheelies or spins; feather it.</p></div>
+<div><h4>Traffic</h4><p>Riders are solid bodies. You can pass on any line, but bar-to-bar contact pushes both of you and can crash either of you.</p></div>
+</div>
+
+<h2 id="weather">Weather and tyres</h2>
+<p>One preset per event, with rain following a timeline through each moto. <code>state["weather"]</code> has the preset, <code>ambient_c</code>, the <code>rain</code> now (0..1),
+<code>forecast_trend</code> and the track's <code>moisture_mean</code>.</p>
+<table>
+<tr><th>Preset</th><th>Air</th><th>Rain</th><th>Track at the start</th></tr>
+<tr><td><code>clear</code></td><td>21 °C</td><td>none</td><td>moisture 0.25</td></tr>
+<tr><td><code>heat</code></td><td>36 °C</td><td>none; the track bakes to 0 ("blue-groove", slick)</td><td>0.15</td></tr>
+<tr><td><code>rain</code></td><td>14 °C</td><td>steady 0.6 to 0.9 all event</td><td>0.85</td></tr>
+<tr><td><code>drying</code></td><td>18 °C</td><td>none after the gate drops; the racing line dries first</td><td>0.9</td></tr>
+<tr><td><code>storm</code></td><td>24 °C</td><td>dry Moto 1 start, rain arrives 35 to 60% into Moto 1 and keeps on</td><td>0.25</td></tr>
+</table>
+<p>Moisture lives on the track per metre and per lane (0 bone dry .. 1 standing water). Rain wets every cell, sun and heat dry them, and with no rain every pass over a cell dries it:
+traffic packs a dry line. Wet ground: less grip, ruts dig up to 3x faster, jump faces lose up to 12% of launch speed (triples get risky), and mud packs on the bike.</p>
+<h3>Tyre compounds</h3>
+<table>
+<tr><th>Compound</th><th>Dry grip</th><th>Grip lost at moisture 1</th><th>Notes</th></tr>
+<tr><td><code>hard</code></td><td>1.00</td><td>-38%</td><td>Best on blue-groove (keeps 0.96 there, others 0.90), slowest wear.</td></tr>
+<tr><td><code>intermediate</code></td><td>0.98</td><td>-28%</td><td>The all-rounder.</td></tr>
+<tr><td><code>soft_mud</code></td><td>0.93</td><td>-16%</td><td>Squirms under braking and chunks its knobs (2x wear) below moisture 0.3.</td></tr>
+<tr><td><code>paddle</code></td><td>0.85 sideways</td><td>-25% sideways</td><td>Drive grip +30% x moisture: digs in deep mud. 3x wear below moisture 0.3.</td></tr>
+</table>
+<p>The tyre is chosen in <code>setup</code> and can be changed with a stop in the mechanics area (<code>tires</code>). Heat makes tyres wear 1.6x faster on blue-groove.</p>
+
+<h2 id="cooling">Cooling and boil-over</h2>
+<p>The coolant heats with load (throttle x rpm x how aggressive the torque map is) and cools with airflow (speed, radiator clog, radiator protection, oversized radiator, fan) times the difference to the air temperature.</p>
+<ul>
+<li>Above <b>110 °C</b> the ECU pulls power (up to -35% at the boiling point).</li>
+<li>At the boiling point (<b>115 °C</b>, <b>128 °C</b> with <code>high_pressure_cap</code>) it steams (<code>is_steaming</code>) and loses coolant, faster the hotter it is. At <code>coolant_level</code> 0 the engine <b>seizes: DNF</b>.</li>
+<li>What helps: <code>ecu_trim_mode: "cool_lean"</code> before it gets hot, <code>radiator_fan_override</code> in slow sections, radiator protection in the mud (a clogged radiator barely cools), a goggles stop (it also rinses the radiator), a gentler torque map in the heat.</li>
+</ul>
+
+<h2 id="mud">Mud, roost and goggles</h2>
+<ul>
+<li><b>Mud</b> packs on the bike from wet ground (more the faster you go) and much faster in another rider's <b>roost</b>: 0.5 to 12 m behind a rider on the gas, within 1.2 m sideways. Mud adds weight (the bike + rider is 175 kg), softens the suspension, clogs the radiator and dirties your goggles. Some falls off on dry ground; <code>mud_shake_impulse</code> in the air sheds more.</li>
+<li><b>Goggles</b> get dirty from rain and roost. Dirty goggles make <code>ahead</code> noisy and, past a point, blind (<code>None</code>). Pull a tear-off with <code>clear_vision</code> (rising edge). When they run out, the <code>goggles</code> pit action gives you a fresh set.</li>
+<li>Avoid sitting in someone's roost in the wet: move a lane over (more than 1.2 m sideways) or pass.</li>
+</ul>
+
+<h2 id="stamina">Stamina</h2>
+<p><code>stamina</code> runs from 1 down to 0. It drains from standing, pumping, rough ground, hard landings, hard front braking on rough ground, crashes, hot weather and packed mud,
+and recovers while you sit on smooth ground. Below <b>0.3</b>: lean, stance and pump respond slower, and brakes and clutch get imprecise (more wash-outs and stalls; the HUD calls it arm pump).</p>
+<p>It carries over: Moto 2 starts with <code>stamina_max = 1 - 0.15 x (how deep Moto 1 drained it)</code>, so emptying the tank in Moto 1 means starting Moto 2 at 85%.
+Leaving <code>rider_stance</code> out (auto) is a sensible default; sit down on the smooth straights to recover.</p>
+
+<h2 id="crashes">Crashes and contact</h2>
+<p>A crash throws the rider off (ballistic from the bike's speed, plus a random kick). He tumbles and slides to a stop; the bike slides on separately. Then he gets up, walks back
+(about 2.5 m/s), lifts the bike (1.5 s) and remounts (1 s). <code>me["crash_state"]</code> goes <code>"ejected"</code>, <code>"tumbling"</code>, <code>"lying"</code>,
+<code>"walking"</code>, <code>"lifting"</code>, <code>"remounting"</code>, then back to <code>None</code>; <code>me["down"]</code> estimates the seconds until you ride again.
+Your controls do nothing meanwhile.</p>
+<table>
+<tr><th>Crash</th><th>Usual cause</th></tr>
+<tr><td>Lowside</td><td>Asking for more lean than the grip allows, or a hard rear brake in a fast turn.</td></tr>
+<tr><td>Washed the front</td><td>Front brake hard while leaned over, or on a slippery surface.</td></tr>
+<tr><td>Cased it</td><td>Too slow for a gap jump: the bike lands on the face of the landing.</td></tr>
+<tr><td>Overjumped to flat</td><td>Too fast: the bike lands past the landing on flat ground.</td></tr>
+<tr><td>Looped out / nose-dive</td><td>Pitch way off on landing: too much throttle in the air loops it, too much rear brake noses it in.</td></tr>
+<tr><td>Flat landing, landed sideways, landed leaned over</td><td>The bike was not lined up with the landing: level it, straighten it (yaw) and bring the roll back before touching down.</td></tr>
+<tr><td>Bucked off</td><td>Too fast over whoops or braking bumps, sitting down, or out of stamina.</td></tr>
+<tr><td>Off the track</td><td>Ran past the edge (|d| over half the width).</td></tr>
+<tr><td>Taken out, ran over</td><td>Contact: hit by another rider, or riding into a fallen bike or rider.</td></tr>
+</table>
+<p><b>Contact</b>: riders are bodies about 1.9 m long and 0.8 m wide. Side bumps push both apart and can unsettle or crash either, depending on the closing speed and the lean.
+Hitting a fallen bike or a rider on the ground (or walking back to his bike) is a crash for the one who hits it. A crash from contact names both riders.
+<b>Damage</b> is random, more likely the harder the crash: bent bars (a constant steering pull, <code>damage["bent_bars"]</code>: subtract it from your steer) and a radiator leak (coolant drains slowly). The <code>repair</code> pit action fixes both.</p>
+
+<h2 id="pits">The mechanics area</h2>
+<p>Off the right side of the start straight. <code>state["pit_lane"]</code> gives its <code>entry</code>, <code>box</code> and <code>exit</code> (s, metres; they scale with the start straight) and the
+<code>speed_limit</code> of <b>7.5 m/s</b>. Return a <code>pit</code> request in your controls when you pass the entry and you dive in; entering faster than the limit adds a <b>5 s</b> hold.
+At the box the actions run one after another, then you rejoin at the exit.</p>
+<pre><code>out["pit"] = {"actions": ["serve_penalty", "goggles", "tires"],
+              "tire_compound": "soft_mud",                   <span class="c"># for "tires"</span>
+              "setup": {"suspension_stiffness": 0.65}}       <span class="c"># for "setup": a partial setup</span>
+out["pit"] = False                                           <span class="c"># changed your mind: cancel the request</span></code></pre>
+<table>
+<tr><th>Action</th><th>Time</th><th>Does</th></tr>
+<tr><td><code>serve_penalty</code></td><td>the penalty owed</td><td>Clears <code>penalty_owed</code>.</td></tr>
+<tr><td><code>goggles</code></td><td>4 s</td><td>Clean goggles, charges refilled, radiator clog back to 0.</td></tr>
+<tr><td><code>repair</code></td><td>8 s</td><td>Bent bars straightened, radiator leak fixed and coolant topped up.</td></tr>
+<tr><td><code>setup</code></td><td>6 s</td><td>Applies <code>suspension_stiffness</code>, <code>spring_preload_offset</code>, <code>radiator_protection</code> and <code>ecu_map</code> from <code>pit["setup"]</code>.</td></tr>
+<tr><td><code>tires</code></td><td>15 s</td><td>A fresh rear tyre (<code>tire_grip</code> 1) in <code>pit["tire_compound"]</code>.</td></tr>
+</table>
+<p>Slow down for the entry (the lane limit is measured as you enter), and ask early: the request must be in your controls as you pass the entry point.</p>
+
+<h2 id="penalties">Penalties</h2>
+<table>
+<tr><th>Offence</th><th>Penalty</th></tr>
+<tr><td>Speeding into the mechanics area (over 7.5 m/s)</td><td>5 s hold at the box</td></tr>
+<tr><td>A big jump (airtime over 0.9 s) inside a yellow-flag zone</td><td>5 s</td></tr>
+<tr><td>Taking a rider out at a closing speed over 8 m/s</td><td>10 s</td></tr>
+</table>
+<p>Penalties add up in <code>me["penalty_owed"]</code>. Serve them in the mechanics area (<code>serve_penalty</code>), or at the flag <b>twice the owed time</b> is added to your finish time
+(re-sorted among riders on the same lap). Roll the jumps in yellow zones (<code>race["yellow_zones"]</code>).</p>
+
+<!-- ================================================================ help -->
+<h2 id="trouble">Troubleshooting your bot</h2>
+<p>When the bike doesn't do what your bot asked, the viewer tells you why. Click any rider in the timing tower (or pick them in the follow menu at the bottom right); the panel on the right
+shows their numbers and the <b>Bike diagnostics</b> diagram: a drawing of the bike and rider with a box for each part, live from the replay.</p>
+<div class="diag">
+<svg viewBox="0 0 400 250" role="img" aria-label="The bike diagnostics diagram: boxes for each part around a side view of the bike and rider">
+  <g class="bx"><rect x="2" y="2" width="150" height="56" rx="4"/><rect x="2" y="66" width="92" height="36" rx="4"/><rect x="2" y="110" width="118" height="62" rx="4"/>
+  <rect x="296" y="2" width="102" height="38" rx="4"/><rect x="296" y="46" width="102" height="54" rx="4"/><rect x="306" y="106" width="92" height="36" rx="4"/><rect x="296" y="148" width="102" height="40" rx="4"/>
+  <rect x="2" y="194" width="262" height="54" rx="4"/><rect x="270" y="194" width="128" height="54" rx="4"/></g>
+  <text x="8" y="14">RIDER</text><text x="8" y="78">SHOCK</text><text x="8" y="122">REAR TYRE</text><text x="302" y="14">GOGGLES</text><text x="302" y="58">BARS / FRONT</text>
+  <text x="312" y="118">FORKS</text><text x="302" y="160">RADIATOR</text><text x="8" y="206">ENGINE</text><text x="276" y="206">CLUTCH / BRAKES</text>
+  <path class="ln" d="M152,40 L190,70 M94,84 L189,118 M120,150 L144,160 M296,22 L217,40 M296,72 L236,70 M306,124 L250,126 M296,168 L242,110 M200,194 L214,130 M300,194 L226,150"/>
+  <circle class="wh" cx="144" cy="168" r="30"/><circle class="wh" cx="262" cy="168" r="30"/>
+  <path class="bk" d="M144,168 L196,132 L250,104 L262,168 M196,132 L230,126 L250,104 M170,112 L238,100"/>
+  <path class="rd" d="M196,112 L224,128 L214,150 M196,112 L212,76 L246,100"/><circle cx="218" cy="62" r="9" fill="#ff2d55"/>
+</svg>
+<div>
+<table>
+<tr><th>Box</th><th>Shows</th></tr>
+<tr><td><b>Rider</b></td><td>Lean: what the bot asked (the outline needle on the rear-view gauge) against the bike's actual roll; stance; stamina.</td></tr>
+<tr><td><b>Goggles</b></td><td>Dirt and tear-offs left.</td></tr>
+<tr><td><b>Bars / front</b></td><td>Steer, front brake, and the sideways load against the grip available (<code>lat</code>).</td></tr>
+<tr><td><b>Forks</b>, <b>Shock</b></td><td>Compression, red when bottoming out.</td></tr>
+<tr><td><b>Rear tyre</b></td><td>Wheelspin (slip), wear (grip left), the surface grip factor and the compound.</td></tr>
+<tr><td><b>Radiator</b></td><td>Coolant against its boiling point, clog, packed mud.</td></tr>
+<tr><td><b>Engine</b></td><td>Gear, rpm against the rev limiter, throttle, and what is limiting power.</td></tr>
+<tr><td><b>Clutch / brakes</b></td><td>Clutch pulled, front and rear brake.</td></tr>
+</table>
+</div>
+</div>
+<p>Each box turns <span class="lvl l0"></span>green (fine), <span class="lvl l1"></span>amber (limiting) or <span class="lvl l2"></span>red (a problem), and the line under the diagram names the biggest problem right now.
+The header shows a short tag even when the diagram is folded. What the messages mean and what to change:</p>
+<table>
+<tr><th>Message</th><th>What is happening</th><th>Try</th></tr>
+<tr><td><b>No limits</b></td><td>The bike is doing what the bot asks. If it is still slow, the bot is asking for too little.</td><td>Ask for more: later braking, more lean, more throttle.</td></tr>
+<tr><td><b>Wheelspin</b></td><td>Throttle 1.0 but the rear tyre is slipping, so the drive is cut.</td><td>Less throttle when <code>slip_ratio</code> rises, a softer <code>throttle_response</code> or torque curve, <code>wet_traction</code> in the mud, <code>rider_lean_y</code> back for rear grip.</td></tr>
+<tr><td><b>Lean lagging</b></td><td>The bot asked for, say, 40 degrees but the bike is still at 15: lean has inertia.</td><td>Start the turn earlier (look further ahead), avoid flicking; a stiffer suspension leans quicker.</td></tr>
+<tr><td><b>Front brake at the grip limit / front washing out</b></td><td>Braking and turning together use more grip than there is.</td><td>Brake earlier and in a straight line; less front brake while leaned over.</td></tr>
+<tr><td><b>On the rev limiter</b></td><td>The engine is cutting the ignition at the limiter.</td><td>A taller <code>gear_ratio</code> or a higher <code>rev_limiter</code>. In the air it also pitches the nose up.</td></tr>
+<tr><td><b>Power cut (heat)</b>, <b>Boiling over</b></td><td>Coolant over 110 °C: the ECU pulls power; at the boiling point it loses coolant and will seize.</td><td><code>cool_lean</code> early, the fan, a gentler map, radiator protection in mud, the high-pressure cap in heat.</td></tr>
+<tr><td><b>Radiator clogged</b>, <b>Mud</b></td><td>Mud is blocking the radiator and weighing the bike down.</td><td>Radiator protection, the mud kit, stay out of roost, <code>mud_shake_impulse</code>, a <code>goggles</code> stop rinses the radiator.</td></tr>
+<tr><td><b>Slippery surface</b></td><td>The ground's grip factor is low (wet, or blue-groove).</td><td>Lower your corner speeds by <code>surface_grip</code>; the right compound.</td></tr>
+<tr><td><b>Rear tyre worn</b></td><td>Under ~45% grip left.</td><td>Less wheelspin, a gentler map, or a <code>tires</code> stop.</td></tr>
+<tr><td><b>Bottomed out</b></td><td>The forks or shock used all their travel.</td><td>Stand up, stiffen the suspension or add preload, land on the downslope.</td></tr>
+<tr><td><b>Clutch pulled on the gas</b></td><td>The clutch is slipping the drive away.</td><td>Let it out once you are rolling (check your launch code).</td></tr>
+<tr><td><b>Throttle and brake together</b></td><td>They fight each other.</td><td>Pick one.</td></tr>
+<tr><td><b>Goggles dirty</b></td><td>The track ahead reads noisy or blind.</td><td>Pull a tear-off (<code>clear_vision</code>, rising edge).</td></tr>
+<tr><td><b>Rider exhausted</b>, <b>Arm pump</b></td><td>Stamina under 0.3: lean, stance and pump respond slower, brakes and clutch get imprecise.</td><td>Sit on smooth ground, stand and pump less, manage Moto 1 so Moto 2 starts fresh.</td></tr>
+<tr><td><b>Crashed</b></td><td>The rider is down (and how long until he rides again).</td><td>Scrub back to the moment before in the timeline and watch the diagram: what went red first?</td></tr>
+</table>
+<h3>A routine that works</h3>
+<ol>
+<li>Watch your bot in the viewer: follow it (click it in the tower), slow the replay down (1x) and use <b>Crash</b> in the bottom bar to jump to the next crash.</li>
+<li>Read the diagram a second or two before the problem. The red box usually names it: wheelspin, lean lag, front at the limit, cased the jump.</li>
+<li>Open <b>Your bot</b>: your errors and <code>print()</code> output from the last event are there, with sim times you can find in the replay.</li>
+<li>Change one thing, press <b>Test</b>, watch the test replay, repeat. Test at home for the long runs (<a href="#local">below</a>).</li>
+</ol>
+
+<h2 id="telemetry">Telemetry in replays</h2>
+<p>Every event is saved as a replay: <code>event.json</code> plus, per moto, a binary file of frames at 10 Hz (little-endian Int16, <code>[frame][rider][field]</code>, value = round(x x scale);
+<code>event.json</code> lists each moto's <code>fields</code> and <code>scale</code>). Besides the position and pose, these are the fields the diagnostics are drawn from:</p>
+<table>
+<tr><th>Field</th><th>Scale</th><th>What</th></tr>
+<tr><td><code>throttle</code>, <code>brake</code>, <code>steer</code></td><td>1000</td><td>Your bot's commands (brake = the larger of the two).</td></tr>
+<tr><td><code>clutch</code>, <code>fbrake</code>, <code>rbrake</code></td><td>1000</td><td>Clutch, front brake, rear brake.</td></tr>
+<tr><td><code>lean_x</code>, <code>lean_y</code></td><td>1000</td><td>Rider body lean commands.</td></tr>
+<tr><td><code>stance</code>, <code>pump</code></td><td>1000</td><td>Standing (1) / sitting (0), pumping.</td></tr>
+<tr><td><code>slip</code></td><td>1000</td><td>Rear wheel slip ratio.</td></tr>
+<tr><td><code>grip</code></td><td>1000</td><td>Surface grip factor under the tyre.</td></tr>
+<tr><td><code>lat</code></td><td>1000</td><td>Sideways load over the grip available (0..1, over 1 = sliding).</td></tr>
+<tr><td><code>trim</code></td><td>1</td><td>ECU trim: 0 full_power, 1 cool_lean, 2 wet_traction.</td></tr>
+<tr><td><code>want_lean</code></td><td>1000</td><td>The lean your bot asked for (rad), to compare with <code>roll</code>.</td></tr>
+<tr><td><code>lim</code></td><td>1</td><td>Limits active, as bits: 1 rev limiter, 2 wheelspin, 4 heat power cut, 8 arm pump.</td></tr>
+<tr><td><code>coolant</code>, <code>mud</code>, <code>stamina</code>, <code>goggles</code>, <code>clog</code>, <code>rain</code></td><td>10, 10, 1000, 1000, 1000, 1000</td><td>Coolant °C, packed mud kg, stamina, goggle dirt, radiator clog, rain now.</td></tr>
+<tr><td><code>flags</code></td><td>1</td><td>Bits: 1 airborne, 2 down, 4 finished, 8 in the mechanics area, 16 steaming, 32 DNF.</td></tr>
+<tr><td><code>rstate</code></td><td>1</td><td>Rider: 0 riding, 1 ejected, 2 tumbling, 3 lying, 4 walking, 5 lifting the bike, 6 remounting.</td></tr>
+</table>
+<p>The files are at <code>/api/events/&lt;id&gt;/event.json</code>, <code>/api/events/&lt;id&gt;/moto1.bin</code> ... on the motocross server.</p>
+
+<h2 id="local">Testing at home</h2>
+<p>The simulator is in the PITWALL repository (Python 3, numpy). From the repository root:</p>
+<pre><code>python -m motocross.local my_bot.py                        <span class="c"># solo laps, then a 4-minute event against the house bots</span>
+python -m motocross.local my_bot.py --track 7              <span class="c"># a generated track (a seed: the same number is the same track)</span>
+python -m motocross.local my_bot.py --weather rain         <span class="c"># clear | heat | rain | drying | storm | random</span>
+
+python -I motocross/tools/serve.py 8793                    <span class="c"># then open http://127.0.0.1:8793/ and pick the replay in the event picker</span></code></pre>
+<p>It prints lap times, crashes, results and your bot's output, and writes a replay the local viewer can open, with the same diagnostics as the site.
+A full-length event with the real schedule is <code>python -I motocross/run_event.py --track 7 --weather storm</code> (house bots only).</p>
+<div class="callout"><p>On the site, <b>Test</b> in Your bot runs one lap alone on the <b>next event's</b> track and weather, so it is the quickest check that a change works where it matters.</p></div>
+
+<h2 id="http">HTTP API</h2>
+<p>For scripts and tools. The motocross server's endpoints (CORS open). Authenticated calls take your Grand Prix login token as <code>Authorization: Bearer &lt;token&gt;</code>
+(get one with <code>POST /api/login {"user", "password"}</code> on the Grand Prix server).</p>
+<table>
+<tr><th>Endpoint</th><th>What</th></tr>
+<tr><td><code>GET /api/events</code></td><td>Events, newest first: id, created, track, weather, winner.</td></tr>
+<tr><td><code>GET /api/events/&lt;id&gt;/&lt;file&gt;</code></td><td>A replay file: <code>event.json</code>, <code>moto1.bin</code>, <code>moto1_wear.bin</code> ...</td></tr>
+<tr><td><code>GET /api/standings</code></td><td>Season standings per player.</td></tr>
+<tr><td><code>GET /api/template</code></td><td>The starter script.</td></tr>
+<tr><td><code>GET /api/params</code></td><td>The physics constants.</td></tr>
+<tr><td><code>GET /api/my</code></td><td>Yours: user, entered, script, errors and output, last event results.</td></tr>
+<tr><td><code>POST /api/bot {"code"}</code></td><td>Save your script and enter.</td></tr>
+<tr><td><code>POST /api/stop</code></td><td>Withdraw.</td></tr>
+<tr><td><code>POST /api/test {"code"}</code></td><td>A quick solo lap on the next event's track: lap time, crashes, errors and a replay id (watch it at <code>/?event=&lt;id&gt;</code>).</td></tr>
+</table>
+
+<h2 id="faq">Common questions</h2>
+<h3>My bot doesn't move.</h3>
+<p>Check Your bot for errors (an exception every tick means it coasts every tick). Check that <code>drive</code> returns a dict with <code>throttle</code>, and that the clutch is let out after the gate drops.</p>
+<h3>It crashes in every turn.</h3>
+<p>It is asking for more lean than the grip gives, or braking while leaned. Cap the lean at <code>atan(mu x surface_grip)</code>, brake before the turn, and remember lean takes time to build.</p>
+<h3>It crashes on jumps.</h3>
+<p>Roll them first (slow to ~7 m/s on faces) to get clean laps, then learn each jump: <code>init</code>'s <code>features</code> give each jump's start, end, peak and lips.
+In the air, match the bike's pitch to the landing slope: throttle lifts the nose, rear brake drops it.</p>
+<h3>Which way is left?</h3>
+<p>+d, +curvature, +roll, +yaw and +rider_lean_x are all left. <code>steer</code> is the handlebar, so at speed a left turn needs <b>negative</b> steer (counter-steer). See <a href="#signs">Directions and signs</a>.</p>
+<h3>Can my bot see the whole track?</h3>
+<p><code>init</code> gets the full geometry (heights, curvature, widths, jumps, sections). While riding, <code>ahead</code> gives the next 100 m with the live ruts, bumps and moisture.</p>
+<h3>Do I keep my bot between events?</h3>
+<p>Yes. Once entered it rides every event until you withdraw. Deploying a new script takes effect from the next event.</p>
+</main>
+</div>
+<script src="/config.js"></script>
+<script>
+// the other sites' links follow /config.js (the deployed site sets them)
+(function () {
+  var gp = window.PITWALL_SITE, rally = window.RALLY_SITE;
+  document.querySelectorAll("[data-site]").forEach(function (a) {
+    var u = a.dataset.site === "gp" ? gp : rally;
+    if (u) a.href = String(u).replace(/\/$/, "") + "/";
+  });
+  // highlight the section in view in the contents
+  var links = Array.prototype.slice.call(document.querySelectorAll(".toc a"));
+  var heads = links.map(function (a) { return document.getElementById(a.getAttribute("href").slice(1)); });
+  function spy() {
+    var y = window.scrollY + 100, cur = 0;
+    heads.forEach(function (h, i) { if (h && h.offsetTop <= y) cur = i; });
+    links.forEach(function (a, i) { a.classList.toggle("on", i === cur); });
+  }
+  addEventListener("scroll", spy, { passive: true }); spy();
+})();
+</script>
+</body>
+</html>

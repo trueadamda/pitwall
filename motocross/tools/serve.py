@@ -1,51 +1,75 @@
-"""Local server: the Pitwall site with the motocross viewer as its "Motocross" tab (SPEC.md house rules).
+"""Local server for the PITWALL Motocross site (its own site, like the rally's; SPEC.md §18).
 
-  python -I tools/serve.py 8793          # see the layout below
+  python -I tools/serve.py 8793          # http://127.0.0.1:8793/
   python -I tools/serve.py --index       # write viewer/events/index.json and exit
 
-  /             ../static/ (the Pitwall site; unknown paths fall back to index.html like static/vercel.json, so
-                /motocross, /schedule ... work). The site's API server is not part of this: the live pages show "offline".
-  /mx/          viewer/ (the tab's iframe loads /mx/?embed=1). /mx/events/index.json and /events/index.json are
-                generated fresh from viewer/events/.
+  /                 viewer/ : the motocross site (index.html = the live/replay viewer with the site's top bar,
+                    site.js = nav, account, results, your bot). /docs/ = the Motocross API and instructions.
+  /css/*            ../static/css/ (tokens, components, app: borrowed from the Grand Prix site, as on Vercel)
+  /js/fmt.js, /js/ui/components.js   ../static/js/ (anything not in viewer/js/)
+  /config.js        generated: where the servers are (empty = no server: local events, no accounts)
+                      MX_API_LOCAL=http://127.0.0.1:18768   the motocross server (motocross/server.py)
+                      PITWALL_API_LOCAL=http://127.0.0.1:8765  the Grand Prix server (accounts: `PORT=8765 python server.py`)
+                      PITWALL_SITE / RALLY_SITE             the other sites' links
+                    With MX_API_LOCAL set, /api/* on this server is also proxied to it.
+  /events/index.json  generated fresh from viewer/events/ (with track, weather, winner and points per event)
   /tools/ /video/   as before. POST /__save?name=x writes into video/.
-  Old viewer links (/?event=..., /index.html?..., /bike/..., /js/app.js ...) redirect to /mx/.
+  Old links redirect: /mx/... -> /..., /motocross -> /, /mx/?embed=1&event=x -> /?event=x.
 
 Every text type is served with charset=utf-8.
 """
-import http.server, json, os, re, sys, time
-from urllib.parse import urlparse, parse_qs, unquote
+import http.server, json, os, re, sys, time, urllib.request, urllib.error
+from urllib.parse import urlparse, parse_qs, unquote, urlencode, parse_qsl
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VIEWER = os.path.join(HERE, "viewer")
 EVENTS = os.path.join(VIEWER, "events")
-SITE = os.path.join(os.path.dirname(HERE), "static")
-ROOTS = {"/tools/": os.path.join(HERE, "tools"), "/video/": os.path.join(HERE, "video"), "/mx/": VIEWER, "/events/": EVENTS}
-# the site's own top-level paths (static/vercel.json): never rewritten to index.html
-SITE_DIRS = ("/css/", "/js/", "/assets/", "/fixtures/", "/design/", "/models/", "/docs/v1.html", "/config.js")
-# viewer files that used to live at / (before the site moved there): redirected to /mx/
-OLD_VIEWER = ("/bike/", "/replays/", "/hud.css", "/2d.html", "/supercross.html", "/supercross.css", "/viewer.js", "/app3d.js",
-              "/js/app.js", "/js/event.js", "/js/riders.js", "/js/trackgeo.js", "/js/world.js", "/js/weather.js", "/js/highlights.js", "/js/body.js", "/js/onboard.js")
+STATIC = os.path.join(os.path.dirname(HERE), "static")
+ROOTS = {"/tools/": os.path.join(HERE, "tools"), "/video/": os.path.join(HERE, "video"), "/events/": EVENTS,
+         "/css/": os.path.join(STATIC, "css")}
 TEXT = ("text/", "application/javascript", "application/json", "image/svg+xml", "application/xml")
+MX_API_LOCAL = os.environ.get("MX_API_LOCAL", "").rstrip("/")
+
+_summary = {}   # event id -> (mtime, summary)
+
+
+def _summarise(eid, path):
+    """Track, weather, winner and the points table of one event (cached by mtime)."""
+    mt = os.path.getmtime(path)
+    hit = _summary.get(eid)
+    if hit and hit[0] == mt:
+        return hit[1]
+    out = {}
+    try:
+        with open(path, "rb") as f:
+            ev = json.load(f)
+        tr = ev.get("track") or {}
+        out["created"] = ev.get("created")
+        out["track"] = tr.get("name") if isinstance(tr, dict) else tr
+        out["seed"] = tr.get("seed") if isinstance(tr, dict) else None
+        out["length"] = tr.get("length") if isinstance(tr, dict) else None
+        out["weather"] = (ev.get("weather") or {}).get("preset", "clear")
+        out["mock"] = bool(ev.get("mock")) or eid.startswith("mock")
+        out["riders"] = len(ev.get("riders") or [])
+        out["motos"] = len(ev.get("motos") or [])
+        pts = sorted(ev.get("points") or [], key=lambda p: p.get("overall") or 999)
+        out["points"] = [{k: p.get(k) for k in ("name", "bot", "user", "overall", "total", "moto1", "moto2")} for p in pts]
+        out["winner"] = pts[0]["name"] if pts else None
+    except (OSError, ValueError) as e:
+        out["error"] = str(e)
+    _summary[eid] = (mt, out)
+    return out
 
 
 def event_index(write=False):
-    """Events in viewer/events/, newest first: [{id, created, mock, mtime}]."""
+    """Events in viewer/events/, newest first: [{id, created, track, weather, winner, points, mtime ...}]."""
     out = []
     if os.path.isdir(EVENTS):
         for eid in os.listdir(EVENTS):
             p = os.path.join(EVENTS, eid, "event.json")
             if not os.path.isfile(p):
                 continue
-            created, mock = None, eid.startswith("mock")
-            try:
-                with open(p, "rb") as f:
-                    head = f.read(4096).decode("utf-8", "ignore")
-                m = re.search(r'"created"\s*:\s*"([^"]+)"', head)
-                created = m.group(1) if m else None
-                mock = mock or '"mock": true' in head
-            except OSError:
-                pass
-            out.append(dict(id=eid, created=created, mock=mock, mtime=int(os.path.getmtime(p))))
+            out.append(dict(id=eid, mtime=int(os.path.getmtime(p)), **_summarise(eid, p)))
     out.sort(key=lambda e: e["mtime"], reverse=True)
     doc = {"events": out}
     if write:
@@ -54,11 +78,19 @@ def event_index(write=False):
     return doc
 
 
+def config_js():
+    cfg = {"MX_API": MX_API_LOCAL, "PITWALL_API": os.environ.get("PITWALL_API_LOCAL", "").rstrip("/"),
+           "PITWALL_SITE": os.environ.get("PITWALL_SITE", "https://pitwalls.vercel.app"),
+           "RALLY_SITE": os.environ.get("RALLY_SITE", "https://pitwalls-rally.vercel.app")}
+    return "// generated by tools/serve.py (local dev)\n" + "".join("window.%s = %s;\n" % (k, json.dumps(v)) for k, v in cfg.items())
+
+
 class H(http.server.SimpleHTTPRequestHandler):
     extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map,
                       ".js": "text/javascript", ".mjs": "text/javascript", ".glb": "model/gltf-binary",
                       ".bin": "application/octet-stream", ".wasm": "application/wasm", ".json": "application/json",
-                      ".md": "text/markdown", ".svg": "image/svg+xml", ".css": "text/css", ".html": "text/html"}
+                      ".md": "text/markdown", ".svg": "image/svg+xml", ".css": "text/css", ".html": "text/html",
+                      ".py": "text/plain"}
 
     def guess_type(self, path):
         t = super().guess_type(path)
@@ -69,12 +101,12 @@ class H(http.server.SimpleHTTPRequestHandler):
         for pre, root in ROOTS.items():
             if p.startswith(pre):
                 return self._safe(root, p[len(pre):])
-        if p == "/mx":
-            return VIEWER
-        full = self._safe(SITE, p.lstrip("/"))
-        if os.path.exists(full) or p.startswith(SITE_DIRS):
-            return full
-        return os.path.join(SITE, "index.html")   # SPA fallback (vercel.json rewrite)
+        full = self._safe(VIEWER, p.lstrip("/"))
+        if not os.path.exists(full) and p.startswith("/js/"):
+            alt = self._safe(os.path.join(STATIC, "js"), p[len("/js/"):])   # /js/fmt.js, /js/ui/components.js
+            if os.path.exists(alt):
+                return alt
+        return full
 
     @staticmethod
     def _safe(root, rel):
@@ -91,6 +123,16 @@ class H(http.server.SimpleHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    def _body(self, body, ctype, code=200):
+        if isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
     def do_HEAD(self):
         if not self._route():
             super().do_HEAD()
@@ -100,29 +142,54 @@ class H(http.server.SimpleHTTPRequestHandler):
             super().do_GET()
 
     def _route(self):
-        """Redirects and generated files; False = serve a file."""
+        """Redirects, generated files and the API proxy; False = serve a file."""
         u = urlparse(self.path)
-        p, q = u.path, ("?" + u.query if u.query else "")
-        viewer_q = re.search(r"(^|&)(event|phase|cam|follow|embed|speed|t|q|quality|pause)=", u.query or "")
-        if (p in ("/", "/index.html") and viewer_q) or p.startswith(OLD_VIEWER):
-            self._redirect("/mx" + ("/" if p == "/index.html" else p) + q)
+        p = u.path
+        if p == "/mx" or p.startswith("/mx/") or p == "/motocross" or p.startswith("/motocross/"):
+            rest = p[len("/mx"):] if p.startswith("/mx") else p[len("/motocross"):]
+            rest = rest or "/"
+            if rest.startswith("/api/") and MX_API_LOCAL:
+                return self._proxy(rest + ("?" + u.query if u.query else ""))
+            q = urlencode([(k, v) for k, v in parse_qsl(u.query, keep_blank_values=True) if k != "embed"])
+            self._redirect((rest if rest != "/index.html" else "/") + ("?" + q if q else ""))
             return True
-        if p == "/mx":
-            self._redirect("/mx/" + q)
+        if p == "/docs":
+            self._redirect("/docs/")
             return True
-        if p in ("/events/index.json", "/mx/events/index.json"):
-            body = json.dumps(event_index()).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(body)
+        if p == "/config.js":
+            self._body(config_js(), "text/javascript; charset=utf-8")
+            return True
+        if p == "/events/index.json":
+            self._body(json.dumps(event_index()), "application/json; charset=utf-8")
+            return True
+        if p.startswith("/api/"):
+            if MX_API_LOCAL:
+                return self._proxy(self.path)
+            self._body(json.dumps({"error": "no motocross server here: set MX_API_LOCAL"}), "application/json", 404)
             return True
         return False
 
+    def _proxy(self, path):
+        """/api/* -> the local motocross server (MX_API_LOCAL)."""
+        n = int(self.headers.get("Content-Length") or 0)
+        data = self.rfile.read(n) if n else None
+        hdr = {k: v for k, v in self.headers.items() if k.lower() in ("authorization", "content-type")}
+        req = urllib.request.Request(MX_API_LOCAL + path, data=data, headers=hdr, method=self.command)
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                code, ctype, body = r.status, r.headers.get("Content-Type", "application/octet-stream"), r.read()
+        except urllib.error.HTTPError as e:
+            code, ctype, body = e.code, e.headers.get("Content-Type", "application/json"), e.read()
+        except OSError as e:
+            code, ctype, body = 502, "application/json", json.dumps({"error": "motocross server: %s" % e}).encode()
+        self._body(body, ctype, code)
+        return True
+
     def do_POST(self):
         u = urlparse(self.path)
+        if u.path.startswith("/api/") and MX_API_LOCAL:
+            self._proxy(self.path)
+            return
         if u.path != "/__save":
             self.send_error(404)
             return

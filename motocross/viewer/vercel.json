@@ -1,0 +1,16 @@
+{
+  "buildCommand": "bash ../deploy/vercel_build.sh",
+  "outputDirectory": "dist",
+  "redirects": [
+    { "source": "/mx", "destination": "/" },
+    { "source": "/mx/:path*", "destination": "/:path*" },
+    { "source": "/motocross", "destination": "/" }
+  ],
+  "rewrites": [
+    { "source": "/docs", "destination": "/docs/index.html" }
+  ],
+  "headers": [
+    { "source": "/config.js", "headers": [{ "key": "Cache-Control", "value": "no-store" }] },
+    { "source": "/(bike|assets)/(.*)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=86400" }] }
+  ]
+}

@@ -1,0 +1,80 @@
+/* PITWALL Motocross: the site's chrome (top bar, account, results, your bot) around the replay viewer.
+ * The look is the Grand Prix / rally one: tokens.css, components.css and app.css are borrowed from the Grand Prix
+ * site. They are loaded into a cascade layer ("site") so the viewer's own hud.css (unlayered) always wins inside
+ * #app, and the "sitefix" layer resets anything components.css would otherwise add to the viewer's elements. */
+@layer site, sitefix;
+@import url("/css/tokens.css") layer(site);
+@import url("/css/components.css") layer(site);
+@import url("/css/app.css") layer(site);
+
+/* ---------------------------------------------------------------- keep the viewer exactly as hud.css draws it */
+@layer sitefix {
+  #app, #app *:not(svg, svg *) { all: revert; }
+  #app { font-size: 16px; line-height: normal; font-weight: 400; font-variant-numeric: normal; }
+}
+
+body { --mx: #ff2d55; --mxbar: 52px; }
+
+/* the viewer sits under the site's top bar; the 3-D canvas (and the name tags drawn over it) still fill the window,
+ * so the camera's aspect is the window's and nothing is squashed */
+#app { top: var(--mxbar); }
+#app #gl, #app #tags { top: calc(-1 * var(--mxbar)); height: calc(100% + var(--mxbar)); bottom: auto; }
+#app .loading { top: calc(-1 * var(--mxbar)); }
+#app .loading .mxs-sub { font-style: normal; font-weight: 700; font-size: 14px; letter-spacing: 6px; color: #d8dce6; margin-top: -6px; }
+
+/* ---------------------------------------------------------------- the site's parts vs hud.css's global .btn / .glass */
+:where(.topbar, .scrim, .toasts, .mxs-page) .btn,
+:where(.topbar, .scrim, .toasts, .mxs-page) .glass { all: revert-layer; }
+:where(.topbar, .scrim) .btn svg.ic { width: 16px; height: 16px; vertical-align: 0; }
+
+.topbar { z-index: 30; }
+.topbar .wordmark .mxs-chip { margin-left: 6px; }
+.mxs-chip { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px; background: var(--mx); color: #fff;
+  font-size: 11px; font-weight: 700; font-style: normal; letter-spacing: .1em; vertical-align: 3px; }
+.topbar__nav .pills > a { display: inline-flex; align-items: center; gap: 4px; }
+.mxs-ext { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; opacity: .7; }
+
+/* event picker (top bar, right) */
+.mxs-ev { position: relative; }
+.mxs-ev > button { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px 0 14px; border: 0; cursor: pointer; color: var(--text);
+  font-size: var(--fs-13); font-weight: var(--fw-semi); background: var(--glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur);
+  border-radius: var(--r-3); box-shadow: var(--shadow-glass); max-width: 440px; }
+.mxs-ev > button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mxs-ev > button .muted { font-weight: 400; }
+.mxs-ev .menu__list { min-width: 320px; max-height: min(70vh, 560px); overflow: auto; }
+.mxs-ev .menu__list a { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; }
+.mxs-ev .menu__list a small { grid-column: 1 / -1; color: var(--text-3); font-size: var(--fs-12); }
+.mxs-ev .menu__list a[aria-current] { background: var(--on); }
+.mxs-wx { display: inline-flex; align-items: center; gap: 5px; color: var(--text-2); font-size: var(--fs-12); text-transform: capitalize; }
+.mxs-wx svg { width: 14px; height: 14px; }
+
+/* modals: results and your bot */
+.mxs-rs .tabs { margin-bottom: var(--s-3); }
+.mxs-rs__body { max-height: min(64vh, 660px); overflow: auto; }
+.mxs-sub { margin: 0 0 var(--s-3); font-size: var(--fs-13); color: var(--text-2); }
+.mxs-rs h3 { font-size: var(--fs-16); margin: var(--s-5) 0 var(--s-2); }
+.mxs-rs .tbl td { height: 40px; }
+.mxs-rs .tbl .team b { font-size: var(--fs-14); }
+.mxs-rs .tbl tr[data-ev] { cursor: pointer; }
+.mxs-rs .tbl tr[data-ev]:hover { background: var(--hover); }
+.mxs-back { margin-bottom: var(--s-2); }
+.mxs-row { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center; }
+.mxs-num { display: inline-block; min-width: 26px; padding: 0 4px; border-radius: 3px; background: #f4f4f4; color: #111; font-weight: 900; font-size: 11px; text-align: center; margin-right: 6px; }
+
+.mxs-ed__info { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-4); font-size: var(--fs-13); color: var(--text-2); }
+.mxs-ed__info b { color: var(--text); font-weight: var(--fw-semi); }
+.mxs-test { display: grid; gap: 6px; padding: var(--s-3) var(--s-4); border-radius: var(--r-3); background: var(--ink-2); font-size: var(--fs-13); color: var(--text-2); }
+.mxs-test b { color: var(--text); }
+.mxs-test .kv3 { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-5); }
+.mxs-test .kv3 span { display: flex; flex-direction: column; }
+.mxs-test .kv3 small { font-size: var(--fs-12); color: var(--text-3); text-transform: uppercase; letter-spacing: var(--label-track); }
+.mxs-test .kv3 b { font-size: var(--fs-16); }
+.mxs-test pre { margin: 0; white-space: pre-wrap; font: 12px/1.5 var(--mono); color: var(--alert); max-height: 120px; overflow: auto; }
+.mxs-ed .ed__body { height: min(52vh, 520px); }
+.mxs-ed .modal__actions .mxs-grow { flex: 1; }
+.mxs-local pre { max-height: 32vh; background: var(--ink-1); border: 1px solid var(--ink-3); border-radius: var(--r-3); padding: var(--s-3) var(--s-4); overflow: auto; font: 13px/1.5 var(--mono); color: var(--text); margin: 0 0 var(--s-3); }
+.mxs-local p { color: var(--text-2); margin: 0 0 var(--s-3); }
+.mxs-local code { font: 13px var(--mono); background: var(--ink-2); padding: 1px 5px; border-radius: var(--r-2); color: var(--text); }
+
+@media (max-width: 1180px) { .mxs-ev > button { max-width: 220px; } .mxs-ev .mxs-wx { display: none; } }
+@media (max-width: 760px) { body { --mxbar: 48px; } .mxs-ev { display: none; } }

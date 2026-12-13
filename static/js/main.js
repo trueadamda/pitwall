@@ -19,7 +19,6 @@ route("/standings", () => import("./ui/pages/standings.js"), { name: "standings"
 route("/markets", () => import("./ui/pages/markets.js"), { name: "markets" });
 route("/team/:name", () => import("./ui/pages/team.js"), { name: "team" });
 route("/race/:id", () => import("./ui/pages/race.js"), { name: "race" });
-route("/motocross", () => import("./ui/pages/motocross.js"), { name: "motocross" });   // the MX national replay viewer (motocross/viewer at /mx/)
 route("/rules", () => import("./ui/pages/docs.js").then((m) => ({ mount: m.rules })), { name: "rules" });
 route("/docs/api", () => import("./ui/pages/docs.js").then((m) => ({ mount: m.apiV2 })), { name: "docs" });
 route("/docs/api/v2", () => import("./ui/pages/docs.js").then((m) => ({ mount: m.apiV2 })), { name: "docs" });
@@ -29,7 +28,8 @@ route("/404", () => import("./ui/pages/docs.js").then((m) => ({ mount: m.notFoun
 // ---------------------------------------------------------------- top bar
 const bar = document.getElementById("topbar");
 const RALLY_SITE = String(window.RALLY_SITE || "https://pitwalls-rally.vercel.app/");   // the rally: its own app and site (rally/)
-const NAV = [["/", "Live"], ["/race-b", "Race B"], ["/practice", "Practice"], [RALLY_SITE, "Rally ↗"], ["/motocross", "Motocross"], ["/schedule", "Schedule"], ["/standings", "Standings"], ["/markets", "Markets"], ["/rules", "Rules"], ["/docs/api/v2", "API"]];
+const MX_SITE = String(window.MX_SITE || "https://pitwalls-mx.vercel.app/");            // motocross: its own app and site (motocross/)
+const NAV = [["/", "Live"], ["/race-b", "Race B"], ["/practice", "Practice"], [RALLY_SITE, "Rally ↗"], [MX_SITE, "Motocross ↗"], ["/schedule", "Schedule"], ["/standings", "Standings"], ["/markets", "Markets"], ["/rules", "Rules"], ["/docs/api/v2", "API"]];
 bar.innerHTML = `<a class="wordmark" href="/" aria-label="PITWALL home">PIT<b>WALL</b></a>
   <nav class="topbar__nav" aria-label="Site"><div class="pills">${NAV.map(([h, n]) => `<a href="${h}">${n}</a>`).join("")}</div></nav>
   <div class="topbar__sp"></div>

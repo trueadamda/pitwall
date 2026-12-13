@@ -3,15 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PITWALL MX National</title>
+<title>PITWALL Motocross</title>
+<meta name="description" content="PITWALL Motocross: write a Python bot that rides a motocross bike through qualifying and two motos on outdoor nationals, in mud, rain and heat.">
+<meta name="theme-color" content="#090b0f">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%226%22 fill=%22%23090b0f%22/%3E%3Cpath d=%22M9 24 13 8h8l-4 16z%22 fill=%22%23ff2d55%22/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Titillium+Web:ital,wght@0,400;0,600;0,700;0,900;1,900&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="hud.css">
+<link rel="stylesheet" href="site.css">
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 </head>
-<body>
-<div id="app" data-phase="loading">
+<body data-route="live">
+<!-- the viewer (js/app.js + hud.css). class "embed": the site's top bar below replaces the viewer's own logo row -->
+<div id="app" class="embed" data-phase="loading">
   <canvas id="gl"></canvas>
   <div id="tags" class="tags"></div>
 
@@ -56,8 +60,20 @@
     <select id="follow" aria-label="Rider to follow"><option value="auto">Director picks</option></select>
   </footer>
 
-  <div id="loading" class="loading"><div class="brand big"><b>PIT</b><b class="red">WALL</b></div><span id="loadmsg">Loading the event</span><i class="bar"><b id="loadbar"></b></i></div>
+  <div id="loading" class="loading"><div class="brand big"><b>PIT</b><b class="red">WALL</b></div><div class="mxs-sub">MOTOCROSS</div><span id="loadmsg">Loading the event</span><i class="bar"><b id="loadbar"></b></i></div>
 </div>
+
+<!-- the site's top bar (site.js): wordmark, the site's tabs, the event picker, your account -->
+<header class="topbar" id="topbar">
+  <a class="wordmark" href="/" aria-label="PITWALL Motocross home">PIT<b>WALL</b><span class="mxs-chip">MX</span></a>
+  <nav class="topbar__nav" aria-label="Site"><div class="pills" id="nav"></div></nav>
+  <div class="topbar__sp"></div>
+  <div class="mxs-ev" id="evpick"></div>
+  <div class="topbar__acct" id="acct"></div>
+</header>
+
+<script src="/config.js"></script>
+<script type="module" src="/site.js"></script>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>
