@@ -1397,7 +1397,9 @@ function frame(now) {
   const t2 = performance.now();
   prof.js += (t1 - t0 - prof.js) * 0.1; prof.render += (t2 - t1 - prof.render) * 0.1; prof.frame += (dt * 1000 - prof.frame) * 0.1;
 }
-const startPhase = PHASES.some(([p]) => p === P.get("phase")) ? P.get("phase") : "qualifying";
+// an event without a qualifying session (e.g. a player's quick test run) starts at its first moto
+const startPhase = PHASES.some(([p]) => p === P.get("phase")) ? P.get("phase")
+  : (EV.qualifying && EV.qualifying.length ? "qualifying" : "moto1");
 setPhase(startPhase, { t: P.get("t") != null ? +P.get("t") : undefined, play: P.get("pause") ? false : undefined });
 requestAnimationFrame((n) => { last = n; frame(n); $("loading").classList.add("gone"); });
 window.MX = { SND, prof, get t() { return t; }, reel, clipsFor, startReel, endReel, reelClip, seek, setPhase, setPlaying, setCam, setFollow, setSpeed, camera, scene, renderer, world, dir, MOTOS, EV, S, get ORDER() { return ORDER; }, gov, ao, KIT };
