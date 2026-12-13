@@ -8,8 +8,13 @@
   python -I run_event.py --track 7                # a generated outdoor national (seed 7); default: national
 
 Run it at Idle priority (see SPEC house rules).
+
+As a library (motocross/server.py, motocross/local.py): run(grid, out_dir, track=, weather=, ...) runs one event
+for a given entry list. Each grid entry's "mod" is a bot: a house style module (wrapped in InProcBot) or a player's
+sandboxed process (botproc.BotProc). The event's files go to out_dir; bots.json gets each player bot's errors and
+printed lines (the server shows them to the bot's owner only).
 """
-import argparse, collections, datetime, importlib.util, json, os, sys, time
+import argparse, collections, datetime, gc, importlib.util, json, os, sys, time
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -34,6 +39,48 @@ def load_bot(name, tag):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+class InProcBot:
+    """A trusted bot module (the house styles) run inside this process, with the same two-stage drive() as
+    botproc.BotProc so ParallelRace can run it next to player bots (stage 1 replays the last answer)."""
+
+    def __init__(self, mod):
+        self.mod, self.stage, self.last = mod, 0, {}
+
+    def __getattr__(self, k):          # API, init, setup, gate_pick, __name__ ... come from the module
+        return getattr(self.mod, k)
+
+    def drive(self, state):
+        if self.stage == 1:
+            return self.last
+        self.last = {}
+        out = self.mod.drive(state)
+        self.last = out if isinstance(out, dict) else {}
+        return out
+
+
+class ParallelRace(moto.Race):
+    """moto.Race with player bots that think at the same time: each bot_tick runs twice. Pass 1 sends every player
+    process its state (and replays every bot's last answer, which is what is applied already); pass 2 collects the
+    answers. The states are the same in both passes (nothing moves in between), so the bots see exactly what the
+    plain Race would show them; only the wall time changes. Used when two or more player bots are on track."""
+
+    def bot_tick(self):
+        bots = [r.bot for r in self.riders]
+        live = sum(1 for b in bots if getattr(b, "proc", None) is not None and not getattr(b, "dead", True))
+        if live < 2 or not all(hasattr(b, "stage") for b in bots):
+            return super().bot_tick()
+        try:
+            for b in bots:
+                b.stage = 1
+            super().bot_tick()
+            for b in bots:
+                b.stage = 2
+            super().bot_tick()
+        finally:
+            for b in bots:
+                b.stage = 0
 
 
 def call(mod, fn, *a, default=None):
@@ -78,7 +125,7 @@ def solo(args):
                                  weather=wx.info("qualifying", 0.0, 60 * args.minutes)))
     r = moto.Rider("Solo " + args.solo, mod, "#fff", 1, 20, 0.0, st, args.solo)
     r.fresh_moto(1.0, wx.ambient)
-    race = moto.Race(course, [r], mode="qual", phase="qualifying", laps=args.laps, wear=False, record=False)
+    race = ParallelRace(course, [r], mode="qual", phase="qualifying", laps=args.laps, wear=False, record=False)
     t0 = time.time()
     race.run(max_t=args.laps * 400)
     print("%s [%s]: laps %s  best %.2f  crashes %d  sim %.0f s in %.1f s  tire %.3f fuel %.3f coolant %.1f C "
@@ -106,7 +153,7 @@ def pick_gates(entries, order, phase, extra):
         e["gate"] = g
 
 
-def run_moto(course, entries, mid, phase, args, log):
+def run_moto(course, entries, mid, phase, minutes, log):
     riders = []
     for e in entries:
         r = e["rider"]
@@ -115,14 +162,14 @@ def run_moto(course, entries, mid, phase, args, log):
         r.mem = {}
         r.yellows_hit = set()
         riders.append(r)
-    race = moto.Race(course, riders, mode="moto", phase=phase, clock=args.minutes * 60.0, extra_laps=2,
+    race = ParallelRace(course, riders, mode="moto", phase=phase, clock=minutes * 60.0, extra_laps=2,
                      gate_at=3.0, wear=True, record=True, wear_every=60.0, weather=course.wx)
     t0 = time.time()
 
     def progress(rc):
         ldr = rc.order()[0]
         log("   %s t=%5.0f s  leader %s lap %d  wall %.0f s" % (mid, rc.t, ldr.name, ldr.lap + 1, time.time() - t0))
-    res = race.run(max_t=args.minutes * 60 + 900, progress=progress)
+    res = race.run(max_t=minutes * 60 + 900, progress=progress)
     took = time.time() - t0
     return race, res, took
 
@@ -142,21 +189,50 @@ def main():
     a = ap.parse_args()
     if a.solo:
         return solo(a)
-    t_start = time.time()
     eid = a.id or datetime.datetime.now().strftime("%Y%m%d-%H%M")
-    out_dir = os.path.join(HERE, "viewer", "events", eid)
+    grid = make_grid(a.riders, a.styles.split(","))
+    for i, g in enumerate(grid):
+        g["mod"] = InProcBot(load_bot(g["bot"], i))
+    run(grid, os.path.join(HERE, "viewer", "events", eid), track=a.track, weather=a.weather, seed=a.seed,
+        minutes=a.minutes, n_grid=a.grid, eid=eid)
+
+
+def run(grid, out_dir, track="national", weather="clear", seed=1, minutes=30.0, n_grid=12, eid=None, echo=True,
+        extra=None):
+    """One event: grid = [{name, bot (style label), color, number, mod (InProcBot | botproc.BotProc), owner?}].
+    Everyone qualifies, the top n_grid race the two motos. Writes event.json, moto*.bin, moto*_wear.bin, run.log and
+    bots.json (player bots' logs) to out_dir. Returns the event dict (as written, without the track geometry)."""
+    t_start = time.time()
+    eid = eid or os.path.basename(os.path.normpath(out_dir))
     os.makedirs(out_dir, exist_ok=True)
     logf = open(os.path.join(out_dir, "run.log"), "w")
 
     def log(msg):
-        print(msg, flush=True)
+        if echo:
+            print(msg, flush=True)
         logf.write(msg + "\n"); logf.flush()
 
+    try:
+        return _run(grid, out_dir, track, weather, seed, minutes, n_grid, eid, log, t_start, extra or {})
+    finally:
+        logf.close()
+        for g in grid:
+            m = g.get("mod")
+            if getattr(type(m), "PLAYER", False):
+                m.close()
+
+
+def _run(grid, out_dir, track_id, weather, seed, minutes, n_grid, eid, log, t_start, extra):
+    class A:          # the old argparse namespace, for the code below
+        pass
+    a = A()
+    a.track, a.weather, a.seed, a.minutes, a.grid = track_id, weather, seed, minutes, n_grid
     track = trk.make_track(a.track)
     course = moto.Course(track)
     course.wx = wx = Weather(a.weather, course.wn, course.NL, seed=a.seed, minutes=a.minutes)
     info = moto.track_info(track)
-    grid = make_grid(a.riders, a.styles.split(","))
+    gc.collect()
+    gc.freeze()          # the course's ~10^6 look-ahead objects never die: keep the GC from rescanning them (long pauses)
     log("event %s: %d riders, %.0f-minute motos, track %.0f m, weather %s (%.0f C)" % (
         eid, len(grid), a.minutes, track.length, wx.preset, wx.ambient))
     for line in track.describe():
@@ -164,9 +240,11 @@ def main():
     wx_ctx = lambda ph: wx.info(ph, 0.0, a.minutes * 60.0)
     entries = []
     for i, g in enumerate(grid):
-        mod = load_bot(g["bot"], i)
+        mod = g["mod"]
+        if getattr(type(mod), "PLAYER", False):  # a player's process: it keeps a copy of the look-ahead rows
+            mod.course = course
         call(mod, "init", info, dict(moto.PARAMS))
-        e = dict(g, mod=mod)
+        e = dict(g)
         e["setup1"] = moto.clean_setup(call(mod, "setup", dict(phase="qualifying", name=g["name"], track=info,
                                                                params=moto.PARAMS, minutes=a.minutes,
                                                                weather=wx_ctx("moto1"))))
@@ -179,7 +257,7 @@ def main():
     for r in qriders:
         r.reset(0.0)
         r.fresh_moto(1.0, wx.ambient)
-    q = moto.Race(course, qriders, mode="qual", phase="qualifying", laps=2, gate_at=3.0, wear=False, record=False)
+    q = ParallelRace(course, qriders, mode="qual", phase="qualifying", laps=2, gate_at=3.0, wear=False, record=False)
     q.run(max_t=900)
     order = sorted(range(len(entries)), key=lambda i: entries[i]["rider"].best_lap or 9e9)
     qual = []
@@ -207,7 +285,7 @@ def main():
         r.apply_setup(e["setup1"])
         r.fresh_moto(1.0, wx.ambient)
     motos = []
-    race1, res1, took1 = run_moto(course, entries, "moto1", "moto1", a, log)
+    race1, res1, took1 = run_moto(course, entries, "moto1", "moto1", a.minutes, log)
     motos.append(write_moto(out_dir, "moto1", race1, res1, entries))
     report(log, "Moto 1", race1, res1, took1)
     wear1 = course.summary()
@@ -234,7 +312,7 @@ def main():
         r.fresh_moto(1.0 - 0.15 * depth, wx.ambient)
     order2 = [next(i for i, e in enumerate(entries) if e["name"] == x["name"]) for x in res1]
     pick_gates(entries, order2, "moto2", dict(moto1=[x["name"] for x in res1]))
-    race2, res2, took2 = run_moto(course, entries, "moto2", "moto2", a, log)
+    race2, res2, took2 = run_moto(course, entries, "moto2", "moto2", a.minutes, log)
     motos.append(write_moto(out_dir, "moto2", race2, res2, entries))
     report(log, "Moto 2", race2, res2, took2)
 
@@ -251,8 +329,10 @@ def main():
         row["overall"] = i
 
     ev = dict(id=eid, created=datetime.datetime.now().isoformat(timespec="seconds"),
+              track_id=str(a.track), track_name=track.name, seed=a.seed, **extra,
               track=dict(track.geometry(every=0.5), outdoor=True),
-              riders=[dict(name=e["name"], bot=e["bot"], color=e["color"], number=e["number"]) for e in entries],
+              riders=[dict(name=e["name"], bot=e["bot"], color=e["color"], number=e["number"],
+                          **({"owner": e["owner"]} if e.get("owner") else {})) for e in entries],
               qualifying=qual, setups=dict(moto1={e["name"]: e["setup1"] for e in entries},
                                            moto2={e["name"]: e["setup2"] for e in entries}),
               motos=motos, points=table, wear_summary=dict(moto1_end=wear1, moto2_start=wear_after, moto2_end=course.summary()),
@@ -261,6 +341,10 @@ def main():
               pit_lane=dict(course.pit_lane))
     with open(os.path.join(out_dir, "event.json"), "w") as f:
         json.dump(ev, f, separators=(",", ":"))
+    bots = [dict(e["mod"].report(), qualified=e.get("qual_pos", 99) <= a.grid) for e in everyone
+            if getattr(type(e["mod"]), "PLAYER", False)]
+    with open(os.path.join(out_dir, "bots.json"), "w") as f:
+        json.dump({"id": eid, "bots": bots}, f, separators=(",", ":"))
     log("\nOVERALL")
     for row in table:
         log("  %2d %-18s %-8s %2d (%2d) + %2d (%2d) = %2d" % (row["overall"], row["name"], row["bot"], row["moto1"],
@@ -271,7 +355,9 @@ def main():
     log("points by style: " + ", ".join("%s %.1f" % (k, sum(v) / len(v)) for k, v in
                                         sorted(by_style.items(), key=lambda kv: -sum(kv[1]) / len(kv[1]))))
     log("event written to %s in %.0f s" % (out_dir, time.time() - t_start))
-    logf.close()
+    ev.pop("track", None)
+    ev["wall_seconds"] = round(time.time() - t_start, 1)
+    return ev
 
 
 def write_moto(out_dir, mid, race, res, entries):

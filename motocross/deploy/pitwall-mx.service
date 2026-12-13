@@ -1,0 +1,17 @@
+[Unit]
+Description=PITWALL Motocross server (its own app: python -m motocross.server)
+After=network-online.target pitwall.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/pitwall-mx/app
+EnvironmentFile=/etc/pitwall-mx.env
+ExecStart=/usr/bin/python3 -u -m motocross.server
+Restart=always
+RestartSec=5
+# events run in a worker process and each player's bot in its own sandboxed process: stop them all with the server
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target
