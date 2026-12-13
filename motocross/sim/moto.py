@@ -1239,6 +1239,7 @@ class Race:
         bank = math.copysign(bank, phi)
         lat = math.tan(x) if x < 1.5 else 99.0
         slide_drag = 0.0
+        r.lat_ratio = lat / max(mu_lat, 1e-3)          # before the slide caps it: >1 = asking more than the tyres have
         if lat > mu_lat and v > 1.0:
             limit = SLIDE_CRASH * (1.4 if lx * phi < -0.3 * abs(phi) else 1.0)   # weight out catches a slide
             if v > 4 and (lat > mu_lat * 1.18 or r.slide > limit):
@@ -1306,7 +1307,6 @@ class Race:
             r.slide += r.eb * rough * 0.4 * dt
         a_brk = min(a_brk, avail) if v > 0.05 else 0.0
         r.a_brk, r.a_drv, r.lat = a_brk, a_drv, lat
-        r.lat_ratio = lat / max(mu_lat, 1e-3)
         a_pump = pump * 0.9 * min(1.0, -slope * 3.0) if slope < -0.08 else 0.0     # pumping a backside
         a = a_drv - a_brk - slide_drag - a_bump - DRAG * v * v - (ROLL_RES * (1 + 1.5 * max(0.0, moist - 0.5)) if v > 0.1 else 0.0) \
             - G * c.sg[i] + a_pump

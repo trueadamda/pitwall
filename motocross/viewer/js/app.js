@@ -18,6 +18,8 @@ import { loadKit } from "./riders.js";
 import { makeRain, weatherInfo } from "./weather.js";
 import { makeBodies } from "./body.js";
 import { makeCockpit } from "./onboard.js";
+import { makeDiagram, tearOffs } from "./diagram.js";
+import { makeSound } from "./audio/index.js";
 
 const $ = (id) => document.getElementById(id);
 const P = new URLSearchParams(location.search);
@@ -260,6 +262,7 @@ function sample(m, t) {
     }
     o.s = TG.mod(o.s); if (v4) o.rs = TG.mod(o.rs);
     o.flags = a.flags; o.lap = a.lap; o.gear = a.gear;
+    if (a.lim !== undefined) o.lim = a.lim; if (a.trim !== undefined) o.trim = a.trim;   // v5 bit fields: from the frame, not interpolated
     if (v4) { o.rstate = a.rstate; if (a.rstate > 0 && b.rstate === 0) o.rstate = u > 0.5 ? 0 : a.rstate; if (a.rstate === 0 && b.rstate > 0 && u > 0.5) o.rstate = b.rstate; }
     else o.rstate = 0;
     o.air = (a.flags & 1) !== 0; o.isDown = (a.flags & 2) !== 0 || a.down > 0 || o.rstate > 0; o.finished = t >= m.fin[r];
@@ -692,9 +695,10 @@ function placeCamera(m, t, dt) {
   const lbl = { tv: "TV", side: "SIDE", chase: "CHASE", front: "FRONT", close: "CLOSE-UP", heli: "HELI", onboard: "ONBOARD", gate: "GATE", start: "START", jump: "JUMP CAM", crash: "CRASH CAM", pit: "PIT LANE" }[shot] || shot.toUpperCase();
   const cl = J("CAMERA " + lbl, camMode === "director" ? "DIRECTOR: " + (dir.replay ? "REPLAY" : dir.why).toUpperCase() : "");
   if (cl !== camLabelH) { $("camlabel").innerHTML = cl; camLabelH = cl; }
+  curShot = shot;
   return shot;
 }
-let camLabelH = "";
+let camLabelH = "", curShot = "tv";
 // slow orbit for the qualifying / intermission / overall screens
 function placeOrbit(t, dt) {
   const o = orbit;
@@ -829,10 +833,18 @@ const TE = { num: tele.querySelector(".num"), nm: tele.querySelector(".nm"), ps:
   tyre: tele.querySelector(".f-tyre"), temp: tele.querySelector(".f-temp"), fuel: tele.querySelector(".f-fuel"), state: tele.querySelector(".state"),
   cool: tele.querySelector(".f-cool"), mud: tele.querySelector(".f-mud"), gog: tele.querySelector(".f-gog"), clog: tele.querySelector(".f-clog"), stam: tele.querySelector(".stam b"), stamv: tele.querySelector(".stam em") };
 let teleAt = 0, teleWho = -1;
+// v5 (SPEC §19): the bike + rider troubleshooting diagram under the numbers (js/diagram.js)
+const DIAG = makeDiagram(tele);
+function setupOf(m, r) {
+  const nm = RIDERS[r].name, ss = EV.setups || {};
+  return (ss[m.id] || {})[nm] || (ss.moto1 || {})[nm] || ((EV.qualifying || []).find((q) => q.name === nm) || {}).setup || {};
+}
 function hudTele(m, t) {
   const now = performance.now(); if (now - teleAt < 66) return; teleAt = now;
   const o = S[dir.target], info = RIDERS[o.idx];
-  if (teleWho !== o.idx) { teleWho = o.idx; tele.style.setProperty("--c", info.color); TE.num.textContent = info.number; TE.nm.textContent = info.name.toUpperCase(); TE.bot.innerHTML = J(info.bot + " bot", BOT_TXT[info.bot] || ""); }
+  if (teleWho !== o.idx) { teleWho = o.idx; tele.style.setProperty("--c", info.color); TE.num.textContent = info.number; TE.nm.textContent = info.name.toUpperCase(); TE.bot.innerHTML = J(info.bot + " bot", BOT_TXT[info.bot] || ""); DIAG.setRider(info); }
+  { const su = setupOf(m, o.idx);
+    DIAG.update(o, { has: (f) => m.has(f), setup: su, tear: tearOffs(m, o.idx, t, su), downTxt: (DOWN_TXT[o.rstate] || "down").toLowerCase() }); }
   TE.ps.textContent = "P" + o.posn;
   TE.spd.firstChild.nodeValue = Math.round((o.v || 0) * 3.6);
   TE.gear.textContent = o.isDown ? "-" : (o.gear || "N");
@@ -963,7 +975,7 @@ function setSpeed(s) { speed = s; [...$("speeds").children].forEach((b) => b.cla
 setSpeed(SPEEDS.includes(speed) ? speed : 1);
 function setPlaying(p) { playing = p; playBtn.innerHTML = p ? ICON.pause : ICON.play; playBtn.setAttribute("aria-label", p ? "Pause" : "Play"); }
 function curMoto() { return MOTOS[MI]; }
-function resetView() { cut = true; cutBodies = true; parts.length = 0; bannerEv = null; prevAir.fill(0); prevDown.fill(1); syncWear(true); }
+function resetView() { SND.cut(); cut = true; cutBodies = true; parts.length = 0; bannerEv = null; prevAir.fill(0); prevDown.fill(1); syncWear(true); }
 function seek(v) { const m = curMoto(); dir.replay = null; t = clamp(v, 0, m.duration); dir.until = 0; dir.cue = null; resetView(); }
 playBtn.onclick = () => { if (!playing && t >= curMoto().duration) seek(0); setPlaying(!playing); };
 seekEl.oninput = () => seek((seekEl.value / 10000) * curMoto().duration);
@@ -1259,7 +1271,7 @@ function startReel(m, title, done) {
 }
 function reelClip(k) {
   if (k >= reel.clips.length) { endReel(); return; }
-  reel.k = k; const c = reel.clips[k];
+  reel.k = k; const c = reel.clips[k]; SND.cut();
   reel.t = Math.max(0, c.t0); reel.shotK = -1;
   cut = true; cutBodies = true; parts.length = 0; bannerEv = null; prevAir.fill(0); prevDown.fill(1); dir.cue = null; dir.replay = null;
   dir.target = c.rider; dir.why = c.kind.toLowerCase();
@@ -1279,7 +1291,7 @@ function endReel() {
 function reelFrame(dt) {
   const c = reel.clips[reel.k], m = reel.m;
   const slow = c.slow && reel.t >= c.slow[0] && reel.t <= c.slow[1];
-  $("reelSlow").hidden = !slow;
+  $("reelSlow").hidden = !slow; reel.slow = slow;
   const sdt = dt * (slow ? 0.45 : 1);
   reel.t = Math.min(m.duration, reel.t + sdt);
   // shots inside the clip
@@ -1334,6 +1346,9 @@ function hudWeather(r) {
 }
 
 // ------------------------------------------------------------------ main loop
+// sound (off until the user turns it on; needs a click / key press to start: browser autoplay rules)
+const SND = makeSound({ app, controls: $("controls"), world, TG, riders: RIDERS,
+  revLimitOf: (r) => { const m = reel.on ? reel.m : curMoto() || MOTOS[0], su = setupOf(m, r); return ((su.ecu_map || {}).rev_limiter || 12500) - (S[r].trim === 1 ? 800 : 0); } });
 window.addEventListener("resize", resize); resize();
 applyQuality();
 let wall = 0;
@@ -1373,6 +1388,10 @@ function frame(now) {
     updateScreen(null, 0, { qualifying: "GATE PICK", intermission: "INTERMISSION", overall: "OVERALL" }[PHASE]);
   }
   dustFx.mat.uniforms.uScale.value = steamFx.mat.uniforms.uScale.value = renderer.domElement.height / (2 * Math.tan((camera.fov * Math.PI) / 360));
+  // sound: engines, the field, one-shots, ambience (js/audio/index.js)
+  { const moto = PHASE && PHASE.startsWith("moto");
+    SND.frame({ dt, phase: reel.on ? "reel" : moto ? "moto" : "screen", playing: reel.on || (moto && playing), rate: reel.on ? (reel.slow ? 0.45 : 1) : dir.replay ? 0.5 : speed,
+      S, target: dir.target, shot: reel.on || moto ? curShot : "heli", camera, m: reel.on ? reel.m : moto ? curMoto() : null, t: reel.on ? reel.t : t, wet: surf.wet, rain: wxNow.rain }); }
   const t1 = performance.now();
   composer.render(dt);
   const t2 = performance.now();
@@ -1381,4 +1400,4 @@ function frame(now) {
 const startPhase = PHASES.some(([p]) => p === P.get("phase")) ? P.get("phase") : "qualifying";
 setPhase(startPhase, { t: P.get("t") != null ? +P.get("t") : undefined, play: P.get("pause") ? false : undefined });
 requestAnimationFrame((n) => { last = n; frame(n); $("loading").classList.add("gone"); });
-window.MX = { prof, get t() { return t; }, reel, clipsFor, startReel, endReel, reelClip, seek, setPhase, setPlaying, setCam, setFollow, setSpeed, camera, scene, renderer, world, dir, MOTOS, EV, S, get ORDER() { return ORDER; }, gov, ao, KIT };
+window.MX = { SND, prof, get t() { return t; }, reel, clipsFor, startReel, endReel, reelClip, seek, setPhase, setPlaying, setCam, setFollow, setSpeed, camera, scene, renderer, world, dir, MOTOS, EV, S, get ORDER() { return ORDER; }, gov, ao, KIT };
