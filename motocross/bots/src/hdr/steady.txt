@@ -12,9 +12,11 @@
 """
 ECU = {"torque_curve": [.55, .65, .75, .85, .92, .97, 1, 1, .95, .85],
        "throttle_response": 0.6, "engine_braking": 0.4, "rev_limiter": 12500}
-STIFF0, LINE_IN, MARGIN, BRAKE = 0.55, 3.0, (0.85, 0.04), (0.68, 0.06)
+STIFF0, LINE_IN, MARGIN, BRAKE = 0.55, 3.0, (0.85, 0.04), (0.70, 0.06)
+LEAN_MARGIN = 0.88
 SAFE_JUMPS, ADAPT, TC, WET_TRIM, STANCE, PIT, ROOST, SHAKE = True, False, False, True, False, "leak", False, 0.0
 HEAT_PACKAGE, WET_PROTECTION, WET_VISION, WET_PRELOAD = "high_pressure_cap", "mesh_sleeves", "laminated_14", 6.0
 COOL_ON, FAN_ON, TEAR_AT = 7.0, 14.0, 0.4
 WET_MARGIN = lambda gl: 1.0
 SCRUB_RISK = False
+JUMP_TOL = 0.15

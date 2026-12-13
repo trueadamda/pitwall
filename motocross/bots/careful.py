@@ -24,6 +24,7 @@ def clamp(x, lo, hi):
     return lo if x < lo else hi if x > hi else x
 
 
+WHOOPS = []        # (start, end) of whoops / rollers / chop: the suspension soaks them (no lips to roll)
 GAPS = []          # (lip s, kind) of the gap jumps (double, triple, step-up/down): rolled under 2 m/s so the bike
                    # never leaves the ground (anything faster drops it nose-first into the gap)
 
@@ -31,6 +32,7 @@ GAPS = []          # (lip s, kind) of the gap jumps (double, triple, step-up/dow
 def init(track, params):
     P.update(params)
     L["length"] = float(track.get("length", 1879.0))
+    WHOOPS[:] = [(float(f["start"]), float(f["end"])) for f in track.get("features") or () if f.get("peak", 9) < 0.7]
     GAPS[:] = [(float(x), f.get("kind")) for f in track.get("features") or ()
                if f.get("kind") in ("double", "triple", "step_up", "step_down", "custom") for x in f.get("lips") or ()]
 
@@ -102,7 +104,8 @@ def systems(state, out, mem):
     if left is None:
         return
     ltg = race.get("laps_to_go")
-    remain = left + 2.5 * 200.0 if ltg is None else ltg * 200.0
+    lap = L["length"] / 13.0            # our lap time, roughly
+    remain = left + 2.5 * lap if ltg is None else ltg * lap
     acts = []
     dmg = me.get("damage") or {}
     clog = me.get("radiator_clog_pct", 0.0)
@@ -118,7 +121,8 @@ def systems(state, out, mem):
     if acts:
         mem["pit_req"] = {"actions": acts}
         s = me["s"]
-        if s > L["length"] - 200 or s < 15:
+        entry = float((state.get("pit_lane") or {}).get("entry", 15.0))
+        if (entry - s) % L["length"] < 250:
             out["pit"] = mem["pit_req"]
     else:
         if mem.get("pit_req"):
@@ -165,7 +169,7 @@ def lane(state, mem):
 def drive(state):
     me, ahead, mem = state["me"], state["ahead"], state["mem"]
     if "margin" not in mem:
-        mem["margin"] = 0.86 + 0.04 * random.Random(me["name"]).random()
+        mem["margin"] = 0.88 + 0.04 * random.Random(me["name"]).random()
     if me.get("tire_compound"):
         CUR["compound"] = me["tire_compound"]
     v = me["speed"]
@@ -208,14 +212,16 @@ def drive(state):
     yellow = state["race"].get("yellow_zones") or []
     s0 = me["s"]
     # the slowest speed needed for anything coming up, braking at 55% of grip
-    decel = 0.62 * mu * min(g_here, 1.0) * P["g"]
-    target = 30.0
+    decel = 0.68 * mu * min(g_here, 1.0) * P["g"]
+    target = 34.0
     for i, p in enumerate(vis[1:70], 1):
         limit = None
         if p["curvature"]:
             mo = p.get("moisture")
             gl = min(g_here + 0.03, grip(mo[1])) if mo else g_here
             limit = mem["margin"] * (0.9 if gl < 0.9 else 1.0) * math.sqrt(mu * gl * P["g"] / abs(p["curvature"]))
+        elif p["slope"] > 0.15 and any(a - 1 <= (s0 + p["ds"]) % L["length"] <= b + 1 for a, b in WHOOPS):
+            limit = 14.0                                # whoops: standing, steady speed
         elif p["slope"] > 0.15:
             peak = max(q["z"] for q in vis[i:i + 12]) - p["z"]
             limit = 5.0 if peak > 1.8 else 7.0          # big lips get rolled at walking pace
@@ -227,6 +233,10 @@ def drive(state):
                     limit = 2.5                         # yellow flag: not even a hop (roll into a gap)
         if limit is not None:
             target = min(target, math.sqrt(limit * limit + 2 * decel * max(0.0, p["ds"] - 2)))
+    for lp, kind in GAPS:       # a gap jump's lip (some kickers are too short to show as a face): crawl over it
+        ds = (lp - s0) % L["length"]
+        if ds < 250:
+            target = min(target, math.sqrt(1.6 ** 2 + 2 * decel * max(0.0, ds - 6.0)))
     if len(vis) < 100:          # can't see the end: be able to stop where the sight ends
         target = min(target, math.sqrt(2 * decel * max(0.0, len(vis) - 8)) + 3.0)
     for o in state["riders"]:   # nobody gets run into (or landed on)
@@ -242,10 +252,12 @@ def drive(state):
     if mem.get("squeezed"):
         target = min(target, max(3.0, v - 2.5))
     pit = mem.get("pit_req")
-    if pit:
-        ds = (15.0 - s0) % L["length"]
-        if ds < 120:
-            target = min(target, math.sqrt(6.5 ** 2 + 2 * 3.0 * max(0.0, ds - 3.0)))
+    if pit:                     # the mechanics area starts where state.pit_lane says (SPEC 17: it scales)
+        pl = state.get("pit_lane") or {}
+        ds = (float(pl.get("entry", 15.0)) - s0) % L["length"]
+        if ds < 250:
+            lim = float(pl.get("speed_limit", 7.5)) - 1.0
+            target = min(target, math.sqrt(lim ** 2 + 2 * 3.0 * max(0.0, ds - 3.0)))
     if v < target - 0.5:
         throttle, brake = 0.85, 0.0
     elif v > target + 0.3:
