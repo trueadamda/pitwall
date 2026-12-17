@@ -53,7 +53,7 @@ class Weather:
         if self.kind == "steady":
             return 0.75 + 0.15 * math.sin(t / 170.0 + self.phase_off + (2.0 if phase == "moto2" else 0.0))
         if self.kind == "storm":
-            if phase in ("qualifying", "moto1"):
+            if phase in ("qualifying", "moto1", "main"):
                 if phase == "qualifying":
                     return 0.0
                 start = self.storm_frac * moto_len

@@ -1,11 +1,12 @@
 """Test a motocross bot at home, exactly as the server runs it (its own sandboxed process), faster than real time:
 
     python -m motocross.local my_bot.py [--track N|national] [--weather clear|heat|rain|drying|storm|random]
-                                        [--laps 2] [--minutes 4] [--entries 12] [--solo] [--id NAME]
+                                        [--laps 2] [--qual-laps 3] [--main-laps 5] [--entries 12] [--solo] [--id NAME]
 
 1. Solo: your bot alone on the fresh track for --laps laps: lap times, crashes, errors and printed lines.
-2. Event (skipped with --solo): your bot + house bots (--entries in all; everyone qualifies, the top 12 race two
-   --minutes motos + 2 laps). The replay goes to motocross/viewer/events/<id>/, where the local viewer finds it:
+2. Event (skipped with --solo): your bot + house bots (--entries in all): a qualifying race of --qual-laps laps for
+   everyone, then the top 11 race the --main-laps main race (SPEC section 20), faster than real time.
+   To watch races live in real time instead: python -m motocross.server --local --quick (motocross/deploy/INSTALL.md). The replay goes to motocross/viewer/events/<id>/, where the local viewer finds it:
    python -I motocross/tools/serve.py 8793, then http://127.0.0.1:8793/mx/?event=<id>
 """
 import argparse
@@ -73,22 +74,25 @@ def event(code, name, a):
     for i, g in enumerate(house):
         g["mod"] = RE.InProcBot(RE.load_bot(g["bot"], i))
     bot = BotProc(name, code, owner=name)
-    grid = [dict(name=name, bot="player", owner=name, color="#ffffff", number=1, mod=bot)] + house
-    print("\nEVENT %s: you + %d house bots, %.0f-minute motos" % (eid, len(house), a.minutes))
-    ev = RE.run(grid, out, track=a.track, weather=a.weather, seed=a.seed, minutes=a.minutes, n_grid=min(12, a.entries),
-                eid=eid, echo=a.verbose)
+    grid = [dict(name=name, bot="player", owner=name, color="#ffffff", number=1, mod=bot,
+                 livery=dict(primary="#ffffff", secondary="#222222", accent="#ff2d55", number=1, plate="#ffffff",
+                             pattern="stripes", kit_primary="#ffffff", kit_secondary="#222222"))] + house
+    print("\nEVENT %s: you + %d house bots, qualifying race %d laps, main race %d laps" % (
+        eid, len(house), a.qual_laps, a.main_laps))
+    ev = RE.run(grid, out, track=a.track, weather=a.weather, seed=a.seed, qual_laps=a.qual_laps,
+                main_laps=a.main_laps, n_grid=min(11, a.entries), eid=eid, echo=a.verbose)
     q = next(x for x in ev["qualifying"] if x["name"] == name)
-    print("qualifying: P%d of %d, best lap %s%s" % (q["order"], len(ev["qualifying"]), q["best_lap"],
-                                                   "" if q["qualified"] else " (did not make the motos)"))
+    print("qualifying race: P%d of %d, %d laps, best lap %s%s" % (q["order"], len(ev["qualifying"]), q["laps"], q["best_lap"],
+                                                                 "" if q["qualified"] else " (did not make the main race)"))
     for mo in ev["motos"]:
         x = next((x for x in mo["results"] if x["name"] == name), None)
         if x:
-            print("%s: P%d  laps %d  best %s  crashes %d%s" % (mo["id"], x["pos"], x["laps"], x["best_lap"], x["crashes"],
-                                                              " DNF" if x["dnf"] else ""))
-    print("overall:")
+            print("%s race: P%d  laps %d  best %s  crashes %d%s" % (mo["id"], x["pos"], x["laps"], x["best_lap"],
+                                                                   x["crashes"], " DNF" if x["dnf"] else ""))
+    print("main race result (AMA points):")
     for row in ev["points"]:
-        print("  %2d %-18s %-8s %2d + %2d = %2d%s" % (row["overall"], row["name"], row["bot"], row["moto1_pts"],
-                                                       row["moto2_pts"], row["total"], "   <- you" if row["name"] == name else ""))
+        print("  %2d %-18s %-8s Q%-2d main P%-2d = %2d%s" % (row["overall"], row["name"], row["bot"], row["qualifying"],
+                                                          row["main"], row["total"], "   <- you" if row["name"] == name else ""))
     show_log(bot)
     print("\nreplay: %s  (%.0f s)\n  python -I motocross/tools/serve.py 8793   ->  http://127.0.0.1:8793/mx/?event=%s"
           % (out, ev["wall_seconds"], eid))
@@ -101,7 +105,9 @@ def main(argv=None):
     ap.add_argument("--weather", default="clear")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--laps", type=int, default=2)
-    ap.add_argument("--minutes", type=float, default=4.0)
+    ap.add_argument("--minutes", type=float, default=4.0, help="weather clock of the solo laps")
+    ap.add_argument("--qual-laps", type=int, default=3)
+    ap.add_argument("--main-laps", type=int, default=5)
     ap.add_argument("--entries", type=int, default=12)
     ap.add_argument("--solo", action="store_true", help="solo laps only, no event")
     ap.add_argument("--id")

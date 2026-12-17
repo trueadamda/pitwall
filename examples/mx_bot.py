@@ -77,7 +77,7 @@ def plan_jump(lip):
 
 
 def setup(ctx):
-    """Pick the bike's setup for the weather (called before qualifying + Moto 1, and again before Moto 2)."""
+    """Pick the bike's setup for the weather (called before the qualifying race, and again before the main race with ctx["phase"] == "main")."""
     wx = ctx.get("weather") or {}
     wet = wx.get("preset") in ("rain", "storm", "drying") or wx.get("moisture_mean", 0.25) > 0.5
     hot = wx.get("ambient_c", 21.0) > 30

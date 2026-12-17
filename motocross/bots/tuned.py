@@ -144,7 +144,7 @@ def setup(ctx):
         # what the moto will be like on average: rain coming, the sun drying it, or as it is now
         if rain > 0.3 or (preset == "rain"):
             m_avg = max(mm, 0.8)
-        elif trend == "rain_incoming" or (preset == "storm" and phase != "moto2"):
+        elif trend == "rain_incoming" or (preset == "storm" and phase not in ("moto2", "main")):
             m_avg = 0.5
         else:
             m_avg = max(0.0, mm - 0.5 * drying_rate(amb) * minutes * 60.0)
@@ -163,11 +163,11 @@ def setup(ctx):
             st.update(radiator_protection="mesh_sleeves", spring_preload_offset=6.0)
     elif m_avg > 0.3:
         st.update(tire_compound="intermediate", radiator_protection="mesh_sleeves", spring_preload_offset=3.0)
-        if ADAPT and preset == "storm" and phase != "moto2":
+        if ADAPT and preset == "storm" and phase not in ("moto2", "main"):
             # the storm hits mid-moto: dry-ish tyre now, mud covers on, swap to mud tyres when it pours
             st.update(vision_system="roll_off", spring_preload_offset=4.0)
             WX["plan_tires"] = "soft_mud"
-    if ADAPT and phase == "moto2":
+    if ADAPT and phase in ("moto2", "main"):        # the second race of the event: v5 "moto2", v6 "main"
         wear = ctx.get("wear") or []
         rough = sum(w["rough_max"] for w in wear) / max(1, len(wear))
         mine = ctx.get("me") or {}
