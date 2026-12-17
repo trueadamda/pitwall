@@ -78,3 +78,30 @@ body { --mx: #ff2d55; --mxbar: 52px; }
 
 @media (max-width: 1180px) { .mxs-ev > button { max-width: 220px; } .mxs-ev .mxs-wx { display: none; } }
 @media (max-width: 760px) { body { --mxbar: 48px; } .mxs-ev { display: none; } }
+
+/* the picker's LIVE pill */
+.mxs-live { display: inline-flex; align-items: center; gap: 5px; height: 18px; padding: 0 7px; border-radius: 4px; background: var(--alert, #ff2d3f); color: #fff; font-size: 11px; font-weight: 700; letter-spacing: .1em; }
+.mxs-live i { width: 6px; height: 6px; border-radius: 50%; background: #fff; animation: mxslive 1.4s ease-in-out infinite; }
+@keyframes mxslive { 50% { opacity: .25; } }
+
+/* the livery editor */
+.mxs-lv__body { display: grid; grid-template-columns: minmax(260px, 1.1fr) minmax(300px, 1fr); gap: var(--s-4); align-items: start; }
+.mxs-lv__view { position: relative; height: 430px; border-radius: var(--r-3); border: 1px solid var(--line-2, #2a3242); overflow: hidden; background: radial-gradient(120% 90% at 50% 25%, #2a303c, #14181f); }
+.mxs-lv__view canvas { position: absolute; inset: 0; }
+.mxs-lv__load { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 0 20px; text-align: center; }
+.mxs-lv__form { display: grid; gap: var(--s-3); padding-right: 4px; }
+.mxs-lv__sec { font-size: var(--fs-12); text-transform: uppercase; letter-spacing: var(--label-track); color: var(--text-3); font-weight: var(--fw-semi); }
+.mxs-lv__cols { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-2) var(--s-3); }
+.mxs-col { display: grid; gap: 4px; font-size: var(--fs-13); color: var(--text-2); }
+.mxs-col__in { display: flex; gap: 6px; align-items: center; }
+.mxs-col input[type="color"] { width: 40px; height: 34px; padding: 2px; border: 1px solid var(--line-2, #2a3242); border-radius: var(--r-2); background: var(--ink-2, #161b24); cursor: pointer; flex: none; }
+.mxs-col .input { width: 100%; min-width: 0; font-family: var(--mono); text-transform: lowercase; }
+.mxs-lv__num .input { width: 100%; }
+.mxs-lv__num .input.is-bad { border-color: var(--alert, #ff2d3f); }
+.mxs-lv__nerr { color: var(--alert, #ff6b7f); font-size: var(--fs-12); }
+.mxs-lv__pats { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s-2); }
+.mxs-lv__pats button { display: flex; align-items: center; gap: 8px; padding: 6px 10px 6px 6px; border-radius: var(--r-2); border: 1px solid var(--line-2, #2a3242); background: var(--ink-2, #161b24); color: var(--text-2); font: inherit; font-size: var(--fs-13); cursor: pointer; }
+.mxs-lv__pats button[aria-checked="true"] { border-color: var(--mx); color: var(--text); box-shadow: 0 0 0 1px var(--mx) inset; }
+.mxs-lv__pats i { width: 30px; height: 22px; border-radius: 4px; flex: none; border: 1px solid rgba(255,255,255,.2); }
+.mxs-lv .modal__actions .mxs-grow { flex: 1; }
+@media (max-width: 760px) { .mxs-lv__body { grid-template-columns: 1fr; } .mxs-lv__view { height: 280px; } .mxs-lv__form { max-height: none; } }

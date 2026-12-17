@@ -178,7 +178,7 @@ table.t .p1 td { background: rgba(255, 210, 63, 0.08); }
 .wx .rn { color: var(--muted); }
 .wx.wet i { color: #7fb8ff; } .wx.wet .rn { color: #9fc8ff; }
 .wx.hot i { color: var(--amber); } .wx.hot b { color: var(--amber); }
-#app:not([data-phase^="moto"]) .wx { right: 16px; }
+#app:not([data-race="1"]) .wx { right: 16px; }
 .row .g.dnf { color: #c8ccd6; background: #3a404c; border-radius: 3px; text-align: center; font-size: 10.5px; letter-spacing: 1px; }
 .row .g.pit { color: #000; background: #ffd23f; border-radius: 3px; text-align: center; font-size: 10.5px; letter-spacing: 1px; }
 .row.dnf { opacity: 0.5; filter: grayscale(1); }
@@ -197,9 +197,9 @@ table.t .p1 td { background: rgba(255, 210, 63, 0.08); }
 .tele .stam em { font-style: normal; font-weight: 900; font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
 
 /* ---------------------------------------------------------------- phase visibility */
-#app[data-phase="qualifying"] .moto-only, #app[data-phase="intermission"] .moto-only, #app[data-phase="overall"] .moto-only { display: none !important; }
-#app:not([data-phase^="moto"]) #tower, #app:not([data-phase^="moto"]) #tele, #app:not([data-phase^="moto"]) #map, #app:not([data-phase^="moto"]) #clock,
-#app:not([data-phase^="moto"]) #controls, #app:not([data-phase^="moto"]) #banner, #app:not([data-phase^="moto"]) #strap, #app:not([data-phase^="moto"]) #tags { display: none; }
+#app[data-race="0"] .moto-only { display: none !important; }
+#app:not([data-race="1"]) #tower, #app:not([data-race="1"]) #tele, #app:not([data-race="1"]) #map, #app:not([data-race="1"]) #clock,
+#app:not([data-race="1"]) #controls, #app:not([data-race="1"]) #banner, #app:not([data-race="1"]) #strap, #app:not([data-race="1"]) #tags { display: none; }
 #app.clean .tower, #app.clean .tele, #app.clean .map { opacity: 0; pointer-events: none; }
 
 .loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: #04060a; color: var(--muted); letter-spacing: 2px; transition: opacity 0.6s; z-index: 10; }
@@ -401,3 +401,25 @@ table.t tr.cut td { border-top: 2px solid var(--red); }
   .controls select { max-width: 150px; min-width: 0; }
   .cams button { padding: 5px 7px; }
 }
+
+/* ---------------------------------------------------------------- v6: lap counter, live badge, next event */
+.clock.laps .tm { min-width: 150px; font-size: 20px; letter-spacing: 1.5px; }
+.livebar { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; z-index: 6; pointer-events: none; }
+.livebadge { display: flex; align-items: center; gap: 8px; font-weight: 900; font-size: 13px; letter-spacing: 3px; padding: 5px 14px; border-radius: 6px; pointer-events: auto; background: rgba(9,11,15,0.88); color: #fff; }
+.livebadge[hidden] { display: none; }
+.livebadge i { width: 9px; height: 9px; border-radius: 50%; background: #8a93a6; display: inline-block; }
+.livebadge.on { background: var(--alert); } .livebadge.on i { background: #fff; animation: livepulse 1.4s ease-in-out infinite; }
+.livebadge.off { background: #fff; color: #000; } .livebadge.off i { background: var(--alert); }
+.livebadge.other { background: rgba(9,11,15,0.88); } .livebadge.other a { color: #fff; text-decoration: none; display: flex; align-items: center; gap: 8px; }
+.livebadge.other a::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--alert); animation: livepulse 1.4s ease-in-out infinite; }
+@keyframes livepulse { 50% { opacity: 0.25; } }
+.jumplive { pointer-events: auto; background: var(--alert); color: #fff; border: 0; border-radius: 6px; padding: 6px 14px; font: 900 12px "Titillium Web", system-ui, sans-serif; letter-spacing: 2px; text-transform: uppercase; cursor: pointer; }
+.jumplive[hidden] { display: none; }
+.jumplive:hover { filter: brightness(1.12); }
+.phases button:disabled { opacity: 0.35; cursor: default; pointer-events: none; }
+.nextev { display: grid; grid-template-columns: 1fr 130px; gap: 6px 12px; align-items: center; background: rgba(255,255,255,0.04); border-radius: 8px; padding: 10px 12px; }
+.nextev .nx-t b { display: block; font-size: 36px; font-weight: 900; font-variant-numeric: tabular-nums; line-height: 1; }
+.nextev small { color: var(--muted); font-size: 10.5px; letter-spacing: 1.5px; font-weight: 700; display: block; margin-top: 3px; }
+.nextev .nx-i { grid-column: 1; } .nextev .nx-i b { font-size: 17px; font-weight: 900; letter-spacing: 0.5px; }
+.nextev canvas { grid-column: 2; grid-row: 1 / span 2; width: 130px; height: 85px; }
+.nextnote { color: var(--muted); font-weight: 700; letter-spacing: 1.5px; align-self: center; text-transform: uppercase; font-size: 12px; }

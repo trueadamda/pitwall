@@ -77,31 +77,50 @@ export async function loadBikeKit(THREE, opts = {}) {
     if (!farMats.has(o.material)) farMats.set(o.material, new THREE.MeshStandardMaterial({ name: o.material.name + "_far", vertexColors: true, roughness: o.material.roughness, metalness: 0, side: o.material.side }));
     o.material = farMats.get(o.material);
   });
-  function bikeMaterial(src, team) {
+  // livery (SPEC §24): primary / secondary / accent colours and a pattern drawn over the factory-blue plastics, in the bike's
+  // own coordinates (x forward, y up, z across). Patterns: 0 solid, 1 stripes, 2 split, 3 chevron, 4 camo, 5 fade.
+  const LIV_GLSL = `
+    uniform vec3 uTeam; uniform vec3 uSec; uniform vec3 uAcc; uniform float uPat; varying vec3 vObj;
+    float lvH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float lvN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(lvH(i), lvH(i + vec2(1.0, 0.0)), f.x), mix(lvH(i + vec2(0.0, 1.0)), lvH(i + vec2(1.0, 1.0)), f.x), f.y); }
+    vec3 livery(vec3 p) {
+      vec3 c = uTeam; float z = abs(p.z);
+      if (uPat > 0.5 && uPat < 1.5) { float b = fract((p.y * 0.9 + p.x * 0.5) * 7.0); if (b > 0.6) c = uSec; else if (b > 0.5) c = uAcc; }
+      else if (uPat < 2.5 && uPat > 1.5) { float d = p.x * 0.8 + p.y * 0.7 - 0.62; c = d > 0.0 ? uSec : uTeam; if (abs(d) < 0.035) c = uAcc; }
+      else if (uPat < 3.5 && uPat > 2.5) { float b = fract((p.x - z * 1.6) * 3.6); if (b > 0.62) c = uSec; else if (b > 0.5) c = uAcc; }
+      else if (uPat < 4.5 && uPat > 3.5) { float n = lvN(p.xy * 9.0 + z * 4.0) + 0.5 * lvN(p.xy * 19.0 + 7.0 + z * 3.0); c = n > 1.0 ? uAcc : n > 0.72 ? uSec : uTeam; }
+      else if (uPat > 4.5) { float k = smoothstep(0.45, 1.05, p.y); c = mix(uSec, uTeam, k); if (abs(p.y - 0.78) < 0.014) c = uAcc; }
+      return c;
+    }`;
+  function bikeMaterial(src, U) {
     const m = src.clone();
+    const uni = (sh) => { sh.uniforms.uTeam = { value: U.team }; sh.uniforms.uSec = { value: U.sec }; sh.uniforms.uAcc = { value: U.acc }; sh.uniforms.uPat = U.pat; };
     if (src.vertexColors) {
       m.onBeforeCompile = (sh) => {
-        sh.uniforms.uTeam = { value: team };
-        sh.vertexShader = "attribute vec2 paint; varying vec2 vPaint;\n" + sh.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\n vPaint = paint;");
-        sh.fragmentShader = "uniform vec3 uTeam; varying vec2 vPaint;\n" + sh.fragmentShader.replace("#include <color_fragment>", `#include <color_fragment>
-          diffuseColor.rgb = mix(diffuseColor.rgb, uTeam * (0.25 + 0.75 * pow(max(vPaint.y, 1e-3), 2.2)), vPaint.x);`);
+        uni(sh);
+        sh.vertexShader = "attribute vec2 paint; varying vec2 vPaint; varying vec3 vObj;\n" + sh.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\n vPaint = paint; vObj = position;");
+        sh.fragmentShader = LIV_GLSL + "\nvarying vec2 vPaint;\n" + sh.fragmentShader.replace("#include <color_fragment>", `#include <color_fragment>
+          diffuseColor.rgb = mix(diffuseColor.rgb, livery(vObj) * (0.25 + 0.75 * pow(max(vPaint.y, 1e-3), 2.2)), vPaint.x);`);
       };
-      m.customProgramCacheKey = () => "mxbike-paint-far";
+      m.customProgramCacheKey = () => "mxbike-paint-far2";
       return m;
     }
     if (!src.map) return m;
     const mask = paintMask(src.map);
     m.onBeforeCompile = (sh) => {
-      sh.uniforms.uTeam = { value: team }; sh.uniforms.uMask = { value: mask };
-      sh.fragmentShader = "uniform vec3 uTeam; uniform sampler2D uMask;\n" + sh.fragmentShader.replace("#include <map_fragment>", `#include <map_fragment>
+      uni(sh); sh.uniforms.uMask = { value: mask };
+      sh.vertexShader = "varying vec3 vObj;\n" + sh.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\n vObj = position;");
+      sh.fragmentShader = LIV_GLSL + "\nuniform sampler2D uMask;\n" + sh.fragmentShader.replace("#include <map_fragment>", `#include <map_fragment>
         { vec2 pm = texture2D(uMask, vMapUv).rg; float sh = pow(max(pm.g, 1e-3), 2.2);
-          diffuseColor.rgb = mix(diffuseColor.rgb, uTeam * (0.25 + 0.75 * sh), pm.r); }`);
+          diffuseColor.rgb = mix(diffuseColor.rgb, livery(vObj) * (0.25 + 0.75 * sh), pm.r); }`);
     };
-    m.customProgramCacheKey = () => "mxbike-paint";
+    m.customProgramCacheKey = () => "mxbike-paint2";
     return m;
   }
   // rider: tint part per vertex from the dominant bone (0 = hands/feet keep their colour, 1 = suit, 2 = helmet)
-  const PART = (name) => /Hand|Thumb|Index|Mid|Ring|Pinky|Foot|Toe/.test(name) ? 0 : /Head|Neck|Facial|Jaw|Eye|Teeth|Tongue/.test(name) ? 2 : 1;
+  // 0 boots / skin keep their colour, 1 jersey, 2 helmet, 3 pants, 4 gloves
+  const PART = (name) => /Foot|Toe/.test(name) ? 0 : /Hand|Thumb|Index|Mid|Ring|Pinky/.test(name) ? 4 : /Head|Neck|Facial|Jaw|Eye|Teeth|Tongue/.test(name) ? 2 : /Hip|Pelvis|Thigh|Calf/.test(name) ? 3 : 1;
   riderT.traverse((o) => {
     if (!o.isSkinnedMesh || o.geometry.attributes.tintPart) return;
     const si = o.geometry.attributes.skinIndex, sw = o.geometry.attributes.skinWeight, n = si.count, out = new Float32Array(n);
@@ -111,36 +130,42 @@ export async function loadBikeKit(THREE, opts = {}) {
     }
     o.geometry.setAttribute("tintPart", new THREE.BufferAttribute(out, 1));
   });
-  function riderMaterial(src, team) {
+  function riderMaterial(src, U) {
     const m = src.clone();
     m.onBeforeCompile = (sh) => {
-      sh.uniforms.uTeam = { value: team };
+      sh.uniforms.uJersey = { value: U.jersey }; sh.uniforms.uPants = { value: U.pants }; sh.uniforms.uHelm = { value: U.helmet }; sh.uniforms.uGloves = { value: U.gloves }; sh.uniforms.uGloveOn = U.gloveOn;
       sh.vertexShader = "attribute float tintPart; varying float vTint;\n" + sh.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\n vTint = tintPart;");
-      sh.fragmentShader = "uniform vec3 uTeam; varying float vTint;\n" + sh.fragmentShader.replace("#include <lights_physical_fragment>", `
+      sh.fragmentShader = "uniform vec3 uJersey; uniform vec3 uPants; uniform vec3 uHelm; uniform vec3 uGloves; uniform float uGloveOn; varying float vTint;\n" + sh.fragmentShader.replace("#include <lights_physical_fragment>", `
         { float lum = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
           float shade = clamp(lum / 0.022, 0.35, 1.6);
-          if (vTint > 1.5) {            // helmet shell: glossy team colour, the dark visor / goggles stay dark
+          if (vTint > 1.5 && vTint < 2.5) {   // helmet shell: glossy colour, the dark visor / goggles stay dark
             float shell = smoothstep(0.30, 0.45, roughnessFactor) * smoothstep(0.004, 0.012, lum);
-            diffuseColor.rgb = mix(diffuseColor.rgb, uTeam * 0.9 * shade, shell);
+            diffuseColor.rgb = mix(diffuseColor.rgb, uHelm * 0.9 * shade, shell);
             roughnessFactor = mix(roughnessFactor, 0.28, shell); metalnessFactor = mix(metalnessFactor, 0.0, shell);
-          } else if (vTint > 0.5) {     // jersey + pants: team colour with the fabric detail kept
-            diffuseColor.rgb = mix(diffuseColor.rgb, uTeam * 0.75 * shade, 0.9);
+          } else if (vTint > 3.5) {          // gloves: only recoloured when the livery asks for it
+            diffuseColor.rgb = mix(diffuseColor.rgb, uGloves * 0.75 * shade, 0.9 * uGloveOn);
+          } else if (vTint > 2.5) {          // pants
+            diffuseColor.rgb = mix(diffuseColor.rgb, uPants * 0.75 * shade, 0.9);
+            metalnessFactor *= 0.2;
+          } else if (vTint > 0.5) {          // jersey: colour with the fabric detail kept
+            diffuseColor.rgb = mix(diffuseColor.rgb, uJersey * 0.75 * shade, 0.9);
             metalnessFactor *= 0.2;
           }
         }
         #include <lights_physical_fragment>`);
     };
-    m.customProgramCacheKey = () => "mxrider-kit";
+    m.customProgramCacheKey = () => "mxrider-kit2";
     return m;
   }
 
   // ---- race number decals ----
-  function numberTexture(num, team) {
+  function numberTexture(num, team, plate = "#f4f4f0") {
     const c = document.createElement("canvas"); c.width = 256; c.height = 200;
     const x = c.getContext("2d");
-    x.fillStyle = "#f4f4f0"; x.beginPath(); x.roundRect(4, 4, 248, 192, 34); x.fill();
+    const pc = new THREE.Color(plate), lum = 0.2126 * pc.r + 0.7152 * pc.g + 0.0722 * pc.b;
+    x.fillStyle = plate; x.beginPath(); x.roundRect(4, 4, 248, 192, 34); x.fill();
     x.lineWidth = 8; x.strokeStyle = "#" + team.getHexString(THREE.SRGBColorSpace); x.stroke();
-    x.fillStyle = "#111"; x.textAlign = "center"; x.textBaseline = "middle";
+    x.fillStyle = lum > 0.2 ? "#111" : "#f4f4f0"; x.textAlign = "center"; x.textBaseline = "middle";
     const s = String(num ?? "");
     x.font = `italic 900 ${s.length > 2 ? 110 : 150}px "Titillium Web", "Arial Black", Arial, sans-serif`;
     x.fillText(s, 128, 108);
@@ -177,15 +202,27 @@ export async function loadBikeKit(THREE, opts = {}) {
     aim(b2, wpos(b3), a.clone().addScaledVector(d, len));
   }
 
-  function make({ color = "#e10600", number = "", name = "" } = {}) {
-    const team = new THREE.Color(color);
+  const PATTERNS = ["solid", "stripes", "split", "chevron", "camo", "fade"];
+  // livery -> colours (hex strings) with the defaults an old event gets from its team colour and number
+  function normLivery(color, number, lv) {
+    lv = lv || {}; const k = { jersey: lv.kit_primary, pants: lv.kit_secondary, helmet: lv.kit_primary, ...(lv.kit || {}) }, primary = lv.primary || color || "#e10600";
+    const dark = "#" + new THREE.Color(primary).multiplyScalar(0.35).getHexString(THREE.SRGBColorSpace);
+    return { primary, secondary: lv.secondary || "#f4f4f0", accent: lv.accent || "#111111", plate: lv.plate || "#f4f4f0", number: lv.number ?? number,
+      pattern: Math.max(0, PATTERNS.indexOf(lv.pattern)), plain: !lv.primary,
+      kit: { jersey: k.jersey || primary, pants: k.pants || (lv.primary ? "#15171c" : primary), helmet: k.helmet || primary, gloves: k.gloves || "#15171c", glovesSet: !!k.gloves } };
+  }
+  function make({ color = "#e10600", number = "", name = "", livery = null } = {}) {
+    let LV = normLivery(color, number, livery);
+    const team = new THREE.Color(LV.primary);
+    const U = { team, sec: new THREE.Color(LV.secondary), acc: new THREE.Color(LV.accent), pat: { value: LV.pattern }, jersey: new THREE.Color(LV.kit.jersey), pants: new THREE.Color(LV.kit.pants),
+      helmet: new THREE.Color(LV.kit.helmet), gloves: new THREE.Color(LV.kit.gloves), gloveOn: { value: LV.kit.glovesSet ? 1 : 0 } };
     const root = new THREE.Group(); root.name = "mxbike:" + name;
     const chassis = new THREE.Group(); chassis.name = "chassis"; root.add(chassis);
     const bike = bikeT.clone(true);
     const matMap = new Map();
     bike.traverse((o) => {
       if (!o.isMesh) return;
-      if (!matMap.has(o.material)) matMap.set(o.material, bikeMaterial(o.material, team));
+      if (!matMap.has(o.material)) matMap.set(o.material, bikeMaterial(o.material, U));
       o.material = matMap.get(o.material); o.castShadow = true; o.receiveShadow = true;
     });
     // LOD: each "<part>_lods" group holds <part>_lod0 / <part>_lod1 -> THREE.LOD (the parts move, so each has its own LOD)
@@ -205,7 +242,7 @@ export async function loadBikeKit(THREE, opts = {}) {
     const swingLen = V(info.wheelRear).distanceTo(V(info.swingPivot));
 
     // number plates (front + both sides)
-    const numTex = numberTexture(number, team);
+    let numTex = numberTexture(LV.number, team, LV.plate);
     const plateMat = new THREE.MeshStandardMaterial({ map: numTex, color: 0xc8c8c8, roughness: 0.6, metalness: 0, alphaTest: 0.5, transparent: false, polygonOffset: true, polygonOffsetFactor: -2 });
     const addPlate = (hit, geo, normalOverride) => {
       if (!hit) return;
@@ -225,7 +262,7 @@ export async function loadBikeKit(THREE, opts = {}) {
     const rMat = new Map(); const rMeshes = [];
     rider.traverse((o) => {
       if (!o.isSkinnedMesh) return;
-      if (!rMat.has(o.material)) rMat.set(o.material, riderMaterial(o.material, team));
+      if (!rMat.has(o.material)) rMat.set(o.material, riderMaterial(o.material, U));
       o.material = rMat.get(o.material); o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false; rMeshes.push(o);
     });
     rMeshes.sort((a, b) => a.name.localeCompare(b.name));
@@ -354,6 +391,14 @@ export async function loadBikeKit(THREE, opts = {}) {
         d = !!d; if (d === st.down) return; st.down = d;
         if (d) { chassis.position.set(0, 0.36, 0); chassis.rotation.set(-1.38, 0, 0.12); }
         applySuspension(); pose();
+      },
+      // repaint in place (the livery editor's preview): colours, pattern, kit, plate and number
+      setLivery(l) {
+        LV = normLivery(color, number, l);
+        U.team.set(LV.primary); U.sec.set(LV.secondary); U.acc.set(LV.accent); U.pat.value = LV.pattern;
+        U.jersey.set(LV.kit.jersey); U.pants.set(LV.kit.pants); U.helmet.set(LV.kit.helmet); U.gloves.set(LV.kit.gloves); U.gloveOn.value = LV.kit.glovesSet ? 1 : 0;
+        const old = numTex; numTex = numberTexture(LV.number, U.team, LV.plate); plateMat.map = numTex; plateMat.needsUpdate = true; old.dispose();
+        rig.color = LV.primary; rig.number = LV.number;
       },
       setLodDistance(dist) { for (const l of lods) if (l.levels[1]) l.levels[1].distance = dist; },
       dispose() { numTex.dispose(); plateMat.dispose(); for (const m of matMap.values()) m.dispose(); for (const m of rMat.values()) m.dispose(); },

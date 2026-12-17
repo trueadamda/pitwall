@@ -1,6 +1,10 @@
-// PITWALL MX National: event viewer. Loads viewer/events/<id>/ (SPEC.md §3) and plays the whole event:
-// Qualifying -> Moto 1 -> Intermission -> Moto 2 -> Overall, as a broadcast (director, timing tower, telemetry, map).
-// URL: ?event=<id> (default: newest in events/index.json), &phase=qualifying|moto1|intermission|moto2|overall,
+// PITWALL MX National: event viewer. Loads viewer/events/<id>/ (SPEC.md §3) and plays the whole event as a broadcast
+// (director, timing tower, telemetry, map). v6 events (SPEC §20): Qualifying race (8 laps, everyone) -> Break (highlights,
+// gate pick of the top 11) -> Main race (20 laps) -> Podium. Older events: Qualifying -> Moto 1 -> Intermission -> Moto 2 -> Overall.
+// With a motocross server (window.MX_API) and nothing in ?event=, the default is LIVE (SPEC §24): /api/live is polled, frames are
+// appended and played a few seconds behind the live edge.
+// URL: ?event=<id> (default: live if the server is live, else newest in events/index.json), &live=0 (never live),
+//      &phase=qualifying|break|main|podium (v6) or qualifying|moto1|intermission|moto2|overall,
 //      &t=<seconds into the moto>, &cam=director|tv|side|chase|heli|onboard, &follow=<rider name>, &speed=1..32,
 //      &quality=low (or &q=low: no AO, bloom or shadows)
 // v3 (SPEC §5-12): weather (rain, overcast, heat, wet track), mud on the bikes, steam, DNF, the mechanics area, stamina.
@@ -11,11 +15,12 @@ import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
-import { listEvents, loadEvent } from "./event.js";
+import { listEvents, loadEvent, loadLive, liveInfo, isV6, LIVE_CAPABLE } from "./event.js";
 import { makeTrack } from "./trackgeo.js";
 import { buildWorld, rnd } from "./world.js";
 import { loadKit } from "./riders.js";
 import { makeRain, weatherInfo } from "./weather.js";
+import { createDust } from "./dust.js";
 import { makeBodies } from "./body.js";
 import { makeCockpit } from "./onboard.js";
 import { makeDiagram, tearOffs } from "./diagram.js";
@@ -48,19 +53,50 @@ const BOT_TXT = { basic: "make it go fast", careful: "rolls the jumps, brakes ea
 
 // ------------------------------------------------------------------ load the event
 const msg = (t) => { $("loadmsg").textContent = t; };
-const list = await listEvents();
-const evId = P.get("event") || (list[0] && list[0].id);
-if (!evId) { msg("No events in viewer/events/ yet"); throw new Error("no events"); }
-msg("Loading " + evId);
-let EV, MOTOS;
-try { ({ ev: EV, motos: MOTOS } = await loadEvent(evId, (p) => { $("loadbar").style.width = Math.round(p * 100) + "%"; })); }
-catch (e) { msg("Could not load event " + evId + ": " + e.message); throw e; }
+const prog = (p) => { $("loadbar").style.width = Math.round(p * 100) + "%"; };
+let EV, MOTOS, LIVE = null;   // LIVE = the live feed (js/event.js Live) while following the server's live event
+if (LIVE_CAPABLE && !P.get("event") && P.get("live") !== "0") {
+  const info = await liveInfo();
+  if (info.active) {
+    msg("Joining the live event " + info.event);
+    try { LIVE = await loadLive(info, prog); EV = LIVE.ev; MOTOS = LIVE.motos; if (!EV.track || !EV.riders) throw new Error("the live event has no track yet"); }
+    catch (e) { console.warn("live:", e); LIVE = null; }
+  }
+}
+// the live event has no race yet (the server is counting down to it): wait for the first one
+while (LIVE && !LIVE.motos.length) {
+  const nx = LIVE.info.next && LIVE.info.next.at ? Math.max(0, Math.round((LIVE.info.next.at - Date.now()) / 1000)) : null;
+  msg("Waiting for the next event" + (nx != null ? ", starts in " + fmtT(nx) : ""));
+  await new Promise((r) => setTimeout(r, 1000));
+  const info = await LIVE.poll();
+  if (info && info.event !== EV.id) { const u = new URL(location.href); u.search = ""; location.replace(u.href); await new Promise(() => {}); }
+}
+if (!LIVE) {
+  const list = await listEvents();
+  const evId = P.get("event") || (list[0] && list[0].id);
+  if (!evId) { msg("No events in viewer/events/ yet"); throw new Error("no events"); }
+  msg("Loading " + evId);
+  try { ({ ev: EV, motos: MOTOS } = await loadEvent(evId, prog)); }
+  catch (e) { msg("Could not load event " + evId + ": " + e.message); throw e; }
+}
+const V6 = !!LIVE || isV6(EV);
+const RACE_IDS = V6 ? ["qualifying", "main"] : ["moto1", "moto2"];
+const LIVE_DELAY = 3.0;   // seconds behind the live edge
 msg("Building the track");
 await new Promise((r) => setTimeout(r, 30));
 const RIDERS = EV.riders, N = RIDERS.length;
 const byName = Object.fromEntries(RIDERS.map((r, i) => [r.name, i]));
 const TG = makeTrack(EV.track), L = TG.L;
-$("evname").innerHTML = J(EV.track.name || "National", (EV.motos[0]?.riders || N) + " RIDERS", EV.id) + (EV.mock || /^mock/.test(EV.id) ? DV + "<b>MOCK DATA</b>" : "");
+// SPEC §21: a rider on the start spur has s >= L (x metres from the gate = s - L); at x = spur.length it joins the loop at merge_s
+const SPUR = EV.track.spur && EV.track.spur.length ? { Ls: EV.track.spur.length, sm: EV.track.spur.merge_s ?? 0 } : null;
+const onSpur = (s) => TG.onSpur(s);   // js/trackgeo.js: unroll(s) is continuous across the spur->loop jump, adv(s, ds) moves along the track
+const motoOf = (id) => MOTOS.find((m) => m.id === id);
+const raceLabel = (m) => ({ qualifying: V6 ? "QUALIFYING" : "QUALIFYING", main: "MAIN RACE", moto1: "MOTO 1", moto2: "MOTO 2" }[m.id] || String(m.id).toUpperCase());
+const nPresent = (m) => (m ? m.present.length : N);
+const evTitle = () => J(EV.track.name || "National", (V6 ? "" : (EV.motos[0]?.riders || N) + " RIDERS"), EV.id) + (EV.mock || /^mock/.test(EV.id) ? DV + "<b>MOCK DATA</b>" : "");
+$("evname").innerHTML = evTitle();
+// a rider's livery (SPEC §24) wins over the plain team colour / number; old events have only color and number
+for (const r of RIDERS) { const lv = r.livery; if (lv) { if (lv.primary) r.color = lv.primary; if (lv.number != null) r.number = lv.number; } }
 
 // ------------------------------------------------------------------ renderer + post (Pitwall style: ACES, GTAO, bloom, output)
 const canvas = $("gl");
@@ -88,7 +124,7 @@ function pitLaneOf() {
   const med = offs.length ? offs[offs.length >> 1] : 6;
   return { entry: pl.entry, box, exit: pl.exit, side: pl.side || "right", offset: clamp(med, 3, 20) };
 }
-const world = buildWorld({ renderer, scene, TG, riders: RIDERS, pitLane: pitLaneOf() });
+const world = buildWorld({ renderer, scene, TG, riders: RIDERS, pitLane: pitLaneOf(), gateDs: SPUR ? 0.5 : 1.0 });
 const WX = weatherInfo(EV);
 const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: Math.min(4, renderer.capabilities.maxSamples || 4) });
 const composer = new EffectComposer(renderer, rt);
@@ -144,7 +180,8 @@ function applyQuality() {
 // ------------------------------------------------------------------ bikes and riders
 msg("Building the bikes");
 const KIT = await loadKit();
-const rigs = RIDERS.map((r) => { const rig = KIT.make({ color: r.color, number: r.number, name: r.name }); rig.root.rotation.order = "YZX"; scene.add(rig.root); return rig; });
+const rigs = RIDERS.map((r) => { const rig = KIT.make({ color: r.color, number: r.number, name: r.name, livery: r.livery || null }); rig.root.rotation.order = "YZX"; scene.add(rig.root); return rig; });
+window.MX_KIT = KIT;   // the livery editor (site.js) reuses the bike kit for its preview
 console.log("bike kit:", KIT.credits, KIT.external ? "(viewer/bike)" : "(fallback)");
 // Shadows: only a far-LOD copy of each bike + rider casts (shadow-only: visible just while the shadow map renders);
 // the detailed levels just receive. Rider skinned meshes get a padded bounding sphere so they can be frustum-culled.
@@ -201,32 +238,48 @@ const BODIES = makeBodies({ scene, rigs, groundAt: (s, d, x, z) => groundAt(s, d
 let cutBodies = true;   // the next pose() snaps the bodies (after a seek)
 
 // ------------------------------------------------------------------ per-moto derived data: distance, finishes, lead changes
+// Incremental (derive(m) continues from the last frame it saw), so a live race that grows can be derived as it comes in.
+// cum = distance along the lap since the finish line (negative before the first crossing; on the start spur it counts up
+// from the gate), indexed [frame * N + event rider]; riders that are not in the race have -1e9.
 const SF = (m) => m.F.s;
-for (const m of MOTOS) {
-  const F = m.frames, cum = new Float32Array(F * N), fin = new Float64Array(N).fill(Infinity), finCum = new Float32Array(N), finLap = new Int32Array(N);
-  const prev = new Float32Array(N), dnfT = new Float64Array(N).fill(Infinity);
-  for (let r = 0; r < N; r++) { const s0 = m.val(0, r, "s"); prev[r] = s0; cum[r] = s0 > L / 2 ? s0 - L : s0; }
-  for (let i = 1; i < F; i++) for (let r = 0; r < N; r++) {
-    const s = m.val(i, r, "s"); cum[i * N + r] = cum[(i - 1) * N + r] + TG.wrap(s - prev[r]); prev[r] = s;
+function derive(m) {
+  const F = m.frames;
+  if (!m.cum) {
+    Object.assign(m, { cum: new Float32Array(0), cap: 0, dN: 0, fin: new Float64Array(N).fill(Infinity), finCum: new Float32Array(N), finLap: new Int32Array(N), dnfT: new Float64Array(N).fill(Infinity),
+      prevS: new Float32Array(N), leadChanges: [], lcLead: -1, lcI: Math.ceil((m.gateAt + 20) * m.hz), leaderFin: Infinity });
+    m.v3 = ["coolant", "mud", "stamina", "goggles", "clog"].some((f) => m.has(f));
+  }
+  if (F > m.cap) {   // grow the cum buffer
+    const cap = Math.max(F, Math.ceil(m.cap * 1.5), 1024), nc = new Float32Array(cap * N).fill(-1e9);
+    nc.set(m.cum); m.cum = nc; m.cap = cap;
+  }
+  const cum = m.cum, prev = m.prevS;
+  if (m.dN === 0 && F > 0) {
+    for (const r of m.present) { const s0 = m.val(0, r, "s"); prev[r] = s0; cum[r] = onSpur(s0) ? TG.unroll(s0) - L : s0 > L / 2 ? s0 - L : s0; }
+    m.dN = 1;
+  }
+  for (let i = m.dN; i < F; i++) for (const r of m.present) {
+    const s = m.val(i, r, "s"), p = prev[r];
+    let dq;
+    if (onSpur(s) || onSpur(p)) dq = TG.unroll(s) - TG.unroll(p);   // on the start spur, or merging into the loop
+    else dq = TG.wrap(s - p);
+    cum[i * N + r] = cum[(i - 1) * N + r] + dq; prev[r] = s;
     const fl = m.val(i, r, "flags");
-    if (fin[r] === Infinity && (fl & 4)) { fin[r] = i / m.hz; finCum[r] = cum[i * N + r]; finLap[r] = m.val(i, r, "lap"); }
-    if (dnfT[r] === Infinity && (fl & 32)) dnfT[r] = i / m.hz;
+    if (m.fin[r] === Infinity && (fl & 4)) { m.fin[r] = i / m.hz; m.finCum[r] = cum[i * N + r]; m.finLap[r] = m.val(i, r, "lap"); m.leaderFin = Math.min(m.leaderFin, m.fin[r]); }
+    if (m.dnfT[r] === Infinity && (fl & 32)) m.dnfT[r] = i / m.hz;
   }
-  m.cum = cum; m.fin = fin; m.finCum = finCum; m.finLap = finLap; m.dnfT = dnfT;
-  m.v3 = ["coolant", "mud", "stamina", "goggles", "clog"].some((f) => m.has(f));
-  m.leaderFin = Math.min(...fin);
+  if (F > m.dN) m.dN = F;
   // lead changes (after the first lap), sampled every second
-  const lc = []; let lead = -1;
-  for (let i = Math.ceil((m.gateAt + 20) * m.hz); i < F; i += m.hz) {
-    const t = i / m.hz; if (t >= m.leaderFin) break;
-    let best = -1, bv = -1e9; for (let r = 0; r < N; r++) { const v = cum[i * N + r]; if (v > bv) { bv = v; best = r; } }
-    if (lead >= 0 && best !== lead && bv > L * 0.6) lc.push({ t, rider: best, from: lead });
-    lead = best;
+  for (; m.lcI < F; m.lcI += m.hz) {
+    const t = m.lcI / m.hz; if (t >= m.leaderFin) break;
+    let best = -1, bv = -1e9; for (const r of m.present) { const v = cum[m.lcI * N + r]; if (v > bv) { bv = v; best = r; } }
+    if (m.lcLead >= 0 && best !== m.lcLead && bv > L * 0.6) m.leadChanges.push({ t, rider: best, from: m.lcLead });
+    m.lcLead = best;
   }
-  m.leadChanges = lc;
   m.crashes = m.events.filter((e) => e.kind === "crash" || e.kind === "dnf");
   m.whiteT = (m.events.find((e) => e.kind === "white_flag") || {}).t ?? null;
 }
+for (const m of MOTOS) derive(m);
 
 // ------------------------------------------------------------------ sampling a moto at time t
 // Frames are 10 Hz: positions and angles are interpolated with a Catmull-Rom spline through four frames (smooth speed,
@@ -246,21 +299,35 @@ function cr(p0, p1, p2, p3, u, jump) {   // Catmull-Rom; p0/p3 replaced by the n
   return 0.5 * ((2 * p1) + (-p0 + p2) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u2 + (-p0 + 3 * p1 - 3 * p2 + p3) * u3);
 }
 const DOWN_TXT = { 1: "THROWN OFF", 2: "TUMBLING", 3: "DOWN", 4: "WALKING BACK", 5: "LIFTING THE BIKE", 6: "REMOUNTING" };
+// start spur (SPEC §21): s >= L is on the spur; to interpolate across the merge, loop values are written as a continuation of
+// the spur (L + Ls + distance past the merge point), then converted back
+// to interpolate across the merge, s values are unrolled (continuous), then converted back to the spur (s >= L) or the loop
+const spurOut = (v) => (v >= SPUR.sm ? TG.mod(v) : L + SPUR.Ls + (v - SPUR.sm));
 function sample(m, t) {
-  const f = clamp(t * m.hz, 0, m.frames - 1.0001), i = Math.floor(f), u = f - i;
-  const i0 = Math.max(0, i - 1), i3 = Math.min(m.frames - 1, i + 2);
+  const f = clamp(t * m.hz, 0, Math.max(0, m.frames - 1.0001)), i = Math.floor(f), u = f - i;
+  const i0 = Math.max(0, i - 1), i3 = Math.min(m.frames - 1, i + 2), i2 = Math.min(m.frames - 1, i + 1);
   const v4 = m.has("rstate");
   for (let r = 0; r < N; r++) {
-    const a = m.row(i, r, A[r]), b = m.row(i + 1, r, Bv[r]), a0 = m.row(i0, r, A0[r]), b1 = m.row(i3, r, B1[r]), o = S[r];
+    const o = S[r];
+    if (m.slot[r] < 0 || !m.frames) {   // not in this race (the main race has the top 11 of the 24)
+      if (!o.absent) { o.absent = true; o.dnf = true; o.isDown = false; o.off = false; o.air = false; o.finished = false; o.v = 0; o.throttle = 0; o.brake = 0; o.rpm = 0; o.key = -2e9; o.cum = -1e9; o.posn = 0; }
+      continue;
+    }
+    o.absent = false;
+    const a = m.row(i, r, A[r]), b = m.row(i2, r, Bv[r]), a0 = m.row(i0, r, A0[r]), b1 = m.row(i3, r, B1[r]);
     for (const k of m.fields) {
       const J = SPL[k];
       if (J === undefined) { o[k] = a[k] + (b[k] - a[k]) * u; continue; }
       let p0 = a0[k], p1 = a[k], p2 = b[k], p3 = b1[k];
-      if (k === "s" || k === "rs") { p0 = p1 + TG.wrap(p0 - p1); p2 = p1 + TG.wrap(p2 - p1); p3 = p2 + TG.wrap(p3 - p2); }
+      if (k === "s" || k === "rs") {
+        if (SPUR && (TG.onSpur(p0) || TG.onSpur(p1) || TG.onSpur(p2) || TG.onSpur(p3))) { o[k] = spurOut(cr(TG.unroll(p0), TG.unroll(p1), TG.unroll(p2), TG.unroll(p3), u, J)); continue; }
+        p0 = p1 + TG.wrap(p0 - p1); p2 = p1 + TG.wrap(p2 - p1); p3 = p2 + TG.wrap(p3 - p2);
+      }
       else if (ANG.has(k)) { p0 = p1 + wrapPi(p0 - p1); p2 = p1 + wrapPi(p2 - p1); p3 = p2 + wrapPi(p3 - p2); }
       o[k] = cr(p0, p1, p2, p3, u, J);
     }
-    o.s = TG.mod(o.s); if (v4) o.rs = TG.mod(o.rs);
+    if (!onSpur(o.s)) o.s = TG.mod(o.s);
+    if (v4 && !onSpur(o.rs)) o.rs = TG.mod(o.rs);
     o.flags = a.flags; o.lap = a.lap; o.gear = a.gear;
     if (a.lim !== undefined) o.lim = a.lim; if (a.trim !== undefined) o.trim = a.trim;   // v5 bit fields: from the frame, not interpolated
     if (v4) { o.rstate = a.rstate; if (a.rstate > 0 && b.rstate === 0) o.rstate = u > 0.5 ? 0 : a.rstate; if (a.rstate === 0 && b.rstate > 0 && u > 0.5) o.rstate = b.rstate; }
@@ -268,15 +335,15 @@ function sample(m, t) {
     o.air = (a.flags & 1) !== 0; o.isDown = (a.flags & 2) !== 0 || a.down > 0 || o.rstate > 0; o.finished = t >= m.fin[r];
     o.off = o.rstate > 0;   // v4: rider and bike apart (s, d, z, pitch, roll, yaw are the bike's)
     o.inPit = (a.flags & 8) !== 0; o.steaming = (a.flags & 16) !== 0; o.dnf = t >= m.dnfT[r];
-    o.cum = m.cum[i * N + r] * (1 - u) + m.cum[(i + 1) * N + r] * u;
+    o.cum = m.cum[i * N + r] * (1 - u) + m.cum[i2 * N + r] * u;
     o.key = o.finished ? m.finCum[r] + 1e-3 * (1e4 - m.fin[r]) : t < m.gateAt ? -gateOf(m, r) : o.dnf ? -1e6 + m.cum[Math.floor(m.dnfT[r] * m.hz) * N + r] : o.cum;
     if (o.dnf) {   // retired: wheel the bike off to the side of the track over a few seconds, then park it there
       o.isDown = false; o.off = false; o.rstate = 0; o.air = false; o.v = 0; o.throttle = 0; o.brake = 0; o.rpm = 0;
       const hw = TG.hwAt(o.s), sd = Math.sign(o.d) || 1, park = sd * Math.max(Math.abs(o.d), hw + 3.2), k = clamp((t - m.dnfT[r]) / 4, 0, 1);
       o.d += (park - o.d) * k * k * (3 - 2 * k); o.yaw = (o.yaw || 0) * (1 - k) + sd * 0.5 * k; o.roll = (o.roll || 0) * (1 - k) - sd * 0.12 * k; o.pitch = 0;
     }
-    const off = Math.abs(o.d) > TG.hwAt(o.s) + 0.3;   // off the track (mechanics area, parked): no ruts under the wheels
-    let g = TG.groundAt(o.s, o.d) + (off ? 0 : world.wearHeight(o.s, o.d));
+    const off = !onSpur(o.s) && Math.abs(o.d) > TG.hwAt(o.s) + 0.3;   // off the track (mechanics area, parked): no ruts under the wheels
+    let g = TG.groundAt(o.s, o.d) + (off || onSpur(o.s) ? 0 : world.wearHeight(o.s, o.d));
     if (off && !o.inPit && Math.abs(o.d) > TG.hwAt(o.s) + 2.5) { TG.worldAt(o.s, o.d, 0, o.pos); g = world.heightAt(o.pos.x, o.pos.z); }
     o.ground = g;
     TG.worldAt(o.s, o.d, o.air || o.off ? Math.max(o.z, g) : g, o.pos);
@@ -293,7 +360,7 @@ function groundAt(s, d, x, z) {
 }
 let ORDER = S.slice();
 function rank(m, t) {
-  ORDER = S.slice().sort((a, b) => b.key - a.key || a.idx - b.idx);
+  ORDER = S.filter((o) => !o.absent).sort((a, b) => b.key - a.key || a.idx - b.idx);
   ORDER.forEach((o, i) => { o.posn = i + 1; });
   return ORDER;
 }
@@ -349,10 +416,17 @@ function makePuffs(color, MAXP, { alpha = 0.5, grav = 1.2, grow = 1.8 } = {}) {
   };
 }
 const DUST_DRY = new THREE.Color(0xc2a17e), DUST_HOT = new THREE.Color(0xd9c3a0), DUST_WET = new THREE.Color(0x4a3524);
+// dust and roost behind the bikes (js/dust.js, SPEC §23); dustFx below stays for crash / body dust
+const dustSys = createDust(scene, TG, { sunDir: world.sunDir, heat: WX.heat, quality: gov.low ? "low" : "high" });
 const dustFx = makePuffs(0xc2a17e, 3000), steamFx = makePuffs(0xf2f4f6, 600, { alpha: 0.55, grav: -0.6, grow: 1.4 });
-const parts = { set length(v) { dustFx.parts.length = 0; steamFx.parts.length = 0; } };   // parts.length = 0 clears both
+const parts = { set length(v) { dustFx.parts.length = 0; steamFx.parts.length = 0; dustSys.reset(); } };   // parts.length = 0 clears both
 const puff = (...a) => dustFx.puff(...a);
-function stepDust(dt) { dustFx.step(dt); steamFx.step(dt); }
+function stepDust(dt, simDt = dt) {
+  dustFx.step(dt); steamFx.step(dt);
+  const mo = world.wearState.moist, hasM = wearHasMoisture(), nb = EV.track.wear_bins || 17, rows = EV.track.wear_rows || Math.ceil(L);
+  const moistAt = (o) => { if (!hasM || !mo || onSpur(o.s)) return surf.wet; const row = Math.floor(TG.mod(o.s)) % rows, hw = TG.hwAt(o.s), b = Math.round((clamp(o.d / hw, -1, 1) + 1) / 2 * (nb - 1)); return mo[row * nb + b] ?? surf.wet; };
+  dustSys.update(simDt, S.map((o) => (o.absent || o.off || o.isDown || o.dnf ? null : { x: o.pos.x, y: o.pos.y, z: o.pos.z, vx: Math.cos(o.yawW) * (o.v || 0), vz: -Math.sin(o.yawW) * (o.v || 0), speed: o.v || 0, onGround: !o.air, moisture: moistAt(o), dust: o.dust, slip: o.slip })), camera);
+}
 const rain = makeRain(scene);
 // wetness of the surface right now (0 dry .. 1 soaked) and how dusty: from the moisture grid, else the rain
 const surf = { wet: 0, dust: 1 };
@@ -363,6 +437,8 @@ const tmpV = new THREE.Vector3();
 function pose(dt, live) {
   for (const o of S) {
     const rig = rigs[o.idx];
+    if (rig.root.visible === !!o.absent) rig.root.visible = !o.absent;
+    if (o.absent) { if (BODIES.isOff(o.idx)) BODIES.update(o.idx, o, TG, dt, true); prevAir[o.idx] = 0; prevDown[o.idx] = 0; continue; }
     rig.root.position.copy(o.pos);
     // mud: 0 kg clean .. ~15 kg caked
     if (rig.mudU) rig.mudU.value = o.mud != null ? 0.95 * Math.pow(clamp(o.mud / 14, 0, 1), 0.6) : 0;
@@ -399,11 +475,6 @@ function pose(dt, live) {
       const spin = (o.v || 0) * dt;
       rig.wheelFront.rotation.z -= spin / 0.37;
       rig.wheelRear.rotation.z -= spin / 0.36 * (1 + (o.air ? (o.throttle || 0) * 0.5 : 0));
-      if (live && dt > 0) {
-        const back = tmpV.set(-Math.cos(o.yawW) * 0.8, 0.05, Math.sin(o.yawW) * 0.8).add(o.pos);
-        if (!o.air && (o.throttle || 0) > 0.5 && o.v > 5 && rnd() < 0.5 * surf.dust * Math.min(1, dt * 60)) puff(back, 1, 2.5, 2.4 * (1 - 0.6 * surf.wet), (0.8 + o.v * 0.04) * (1 - 0.45 * surf.wet), 1.0);
-        if (prevAir[o.idx] && !o.air) puff(o.pos, Math.round(18 * (0.35 + 0.65 * surf.dust)), 6, 2.2, 1.3, 1.1);
-      }
       if (o.steaming && live && dt > 0 && rnd() < Math.min(1, dt * 25)) {   // steam from the radiators
         rig.root.updateMatrixWorld();
         steamFx.puff(rig.root.localToWorld(tmpV.set(0.42, 0.72, (rnd() - 0.5) * 0.3)), 1, 0.8, 1.6, 0.5, 1.4);
@@ -438,7 +509,7 @@ function crashInfo(m, r, tc) {
 }
 // crash events grouped into incidents (pile-ups): same place, within 2 s
 function incidentsOf(m) {
-  if (m.incidents) return m.incidents;
+  if (m.incidents && m.fixed) return m.incidents;
   const out = [];
   for (const e of m.events) {
     if (e.kind !== "crash" && e.kind !== "hit") continue;
@@ -459,23 +530,24 @@ function incidentsOf(m) {
   }
   return (m.incidents = out);
 }
-// on-track passes, sampled every 0.5 s (not caused by the other rider crashing or pitting)
+// on-track passes, sampled every 0.5 s (not caused by the other rider crashing or pitting); incremental for live races
 function passesOf(m) {
-  if (m.passes) return m.passes;
-  const out = [], step = Math.max(1, Math.round(m.hz / 2)), cum = m.cum;
-  let prev = null;
+  const st = m.passSt || (m.passSt = { out: [], prev: null, i: Math.ceil((m.gateAt + 12) * m.hz) });
+  if (m.passes && m.fixed) return m.passes;
+  const out = st.out, step = Math.max(1, Math.round(m.hz / 2)), cum = m.cum, P = m.present;
   const busy = (i, r) => { const f = m.val(i, r, "flags"); return (f & (2 | 8 | 32)) !== 0 || (m.has("rstate") && m.val(i, r, "rstate") > 0); };
-  for (let i = Math.ceil((m.gateAt + 12) * m.hz); i < m.frames; i += step) {
-    const t = i / m.hz; if (t >= m.leaderFin) break;
-    const ord = [...Array(N).keys()].sort((a, b) => cum[i * N + b] - cum[i * N + a]);
+  for (; st.i < m.frames; st.i += step) {
+    const i = st.i, t = i / m.hz; if (t >= m.leaderFin) break;
+    const ord = P.slice().sort((a, b) => cum[i * N + b] - cum[i * N + a]);
     const rk = new Int16Array(N); ord.forEach((r, k) => { rk[r] = k; });
-    if (prev) for (let r = 0; r < N; r++) {
+    const prev = st.prev;
+    if (prev) for (const r of P) {
       if (rk[r] !== prev[r] - 1 || busy(i, r)) continue;
       const v = ord[rk[r] + 1]; if (v == null || prev[v] !== rk[r] || busy(i, v)) continue;
       if (Math.abs(cum[i * N + r] - cum[i * N + v]) > 25) continue;
       out.push({ t, rider: r, victim: v, pos: rk[r] + 1 });
     }
-    prev = rk;
+    st.prev = rk;
   }
   return (m.passes = out);
 }
@@ -523,7 +595,7 @@ function direct(m, t) {
   }
   dir.cue = null;
   if (followPick === "auto") {
-    const live = m.cues.filter((c) => t >= c.from && t < c.from + 0.6 && !(S[c.rider].isDown && !/crash|pile|down/.test(c.why)) && !(S[c.rider].dnf && c.why !== "DNF")).sort((a, b) => b.prio - a.prio)[0];
+    const live = (m.cues || (m.cues = cuesFor(m))).filter((c) => t >= c.from && t < c.from + 0.6 && !(S[c.rider].isDown && !/crash|pile|down/.test(c.why)) && !(S[c.rider].dnf && c.why !== "DNF")).sort((a, b) => b.prio - a.prio)[0];
     if (live && (live.prio >= 4 || t >= dir.until - 2)) {
       live.switched = false;
       dir.target = live.rider; dir.cue = live; dir.why = live.why; dir.until = live.to; if (!manual) setShot(pick(live.shots));
@@ -560,7 +632,7 @@ function direct(m, t) {
 function featureIn(a, b) { for (const f of TG.T.features || []) if (TG.wrap(f.end - a) > 0 && TG.wrap(f.start - b) < 0 && TG.wrap(f.start - a) < b - a + 40) return true; return false; }
 function nextJump(s, within) {
   let best = null;
-  for (const f of TG.T.features || []) { const ds = TG.wrap(f.start - s); if (ds > -3 && ds < within && (!best || ds < best.ds)) best = { f, ds }; }
+  for (const f of TG.T.features || []) { const ds = TG.wrap(f.start - TG.loopS(s)); if (ds > -3 && ds < within && (!best || ds < best.ds)) best = { f, ds }; }
   return best;
 }
 const jumpName = (f) => { const sc = TG.section((f.start + f.end) / 2); return clean(sc.label).toLowerCase().replace(/^.*,\s*/, "") || "jump"; };
@@ -593,7 +665,7 @@ function placeCamera(m, t, dt) {
   const o = S[dir.target];
   let shot = reel.on || camMode === "director" ? dir.shot : camMode;
   if (shot === "onboard" && (o.off || o.isDown)) shot = "crash";
-  if (shot === "close" && (!dir.spot || !dir.spot.close) && featureIn(o.s - 6, o.s + 40)) shot = "chase";   // a jump face would hide the rider
+  if (shot === "close" && (!dir.spot || !dir.spot.close) && featureIn(TG.adv(o.s, -6), TG.adv(o.s, 40))) shot = "chase";   // a jump face would hide the rider
   if (shot !== "onboard") cockpitOff();
   // what to frame: the bike, or between bike and rider when they are apart
   focus.copy(o.pos); focus.y += 1.0;
@@ -606,7 +678,7 @@ function placeCamera(m, t, dt) {
   const frameW = 4.2 + spread * 1.2;
   if (shot === "tv") {
     if (!dir.spot || TG.wrap(o.s - dir.spot.s) > 20 || TG.wrap(dir.spot.s - o.s) > 75) {
-      let best = null; for (const sp of world.tvSpots) { const ds = TG.wrap(sp.s - o.s); if (ds > -6 && ds < 55 && (!best || ds < TG.wrap(best.s - o.s))) best = sp; }
+      let best = null; for (const sp of world.tvSpots) { const ds = TG.wrap(sp.s - TG.loopS(o.s)); if (ds > -6 && ds < 55 && (!best || ds < TG.wrap(best.s - TG.loopS(o.s)))) best = sp; }
       dir.spot = best || world.tvSpots[0]; snap = true;
     }
     want.copy(dir.spot.pos); look.addScaledVector(fwd, o.off ? 0 : 1.5);
@@ -614,7 +686,7 @@ function placeCamera(m, t, dt) {
     fov = clamp(2 * Math.atan(frameW / want.distanceTo(p)) * 57.3, 5, 46); k = 100;
   } else if (shot === "close") {   // low, close to the track edge, ahead of the rider, panning as it goes by
     if (!dir.spot || !dir.spot.close || TG.wrap(o.s - dir.spot.s) > 12) {
-      const s0 = o.s + 22 + Math.random() * 10, sd = Math.random() < 0.5 ? 1 : -1;
+      const s0 = TG.adv(o.s, 22 + Math.random() * 10), sd = Math.random() < 0.5 ? 1 : -1;
       const pp = TG.worldAt(s0, sd * (TG.hwAt(s0) + 2.2), 0); pp.y = Math.max(world.heightAt(pp.x, pp.z), TG.groundAt(s0, sd * TG.hwAt(s0))) + 0.7;
       dir.spot = { s: s0, pos: pp, close: true }; snap = true;
     }
@@ -622,19 +694,19 @@ function placeCamera(m, t, dt) {
     fov = clamp(2 * Math.atan(frameW * 0.7 / want.distanceTo(p)) * 57.3, 8, 55); k = 100;
   } else if (shot === "side") {
     const hw = TG.hwAt(o.s), side = TG.kAt(o.s) ? -Math.sign(TG.kAt(o.s)) : 1;
-    TG.worldAt(o.s + 5, side * (hw + 4.5 + spread * 0.5), 0, want); want.y = Math.max(world.heightAt(want.x, want.z), TG.groundAt(o.s + 5, side * hw)) + 1.4;
+    const s5 = TG.adv(o.s, 5); TG.worldAt(s5, side * (hw + 4.5 + spread * 0.5), 0, want); want.y = Math.max(world.heightAt(want.x, want.z), TG.groundAt(s5, side * hw)) + 1.4;
     look.addScaledVector(fwd, o.off ? 0 : 2.5); fov = 42 + spread; k = 5;
   } else if (shot === "chase") {
     want.copy(p).addScaledVector(fwd, -7.5); want.y += 2.4; look.addScaledVector(fwd, 6); fov = 52; k = 4.5;
   } else if (shot === "front") {   // tracking vehicle ahead, looking back at the rider
-    want.copy(p).addScaledVector(fwd, 10).addScaledVector(left, 2.2); want.y += featureIn(o.s, o.s + 16) ? 4 : 1.2;
+    want.copy(p).addScaledVector(fwd, 10).addScaledVector(left, 2.2); want.y += featureIn(TG.loopS(o.s), TG.adv(o.s, 16)) ? 4 : 1.2;
     look.addScaledVector(fwd, -1.5); fov = 34; k = 3.2;
   } else if (shot === "heli") {
     const a = t * 0.05;
     want.copy(p).addScaledVector(fwd, -20 * Math.cos(a)).addScaledVector(left, 22 + 6 * Math.sin(a)); want.y += 30; fov = 32; k = 1.8;
   } else if (shot === "jump") {   // side-on at the jump, wide enough for take-off to landing
     if (!dir.jumpF) {
-      const j = nextJump(o.s - 8, 90); if (j) {
+      const j = nextJump(TG.adv(o.s, -8), 90); if (j) {
         const f = j.f, mid = (f.start + f.end) / 2, sd = TG.kAt(mid) ? -Math.sign(TG.kAt(mid)) : 1, hw = TG.hwAt(mid);
         const pp = TG.worldAt(mid - 4, sd * (hw + 14), 0); pp.y = Math.max(world.heightAt(pp.x, pp.z), TG.zAt(mid)) + 1.2 + (f.peak || 2) * 0.6;
         dir.jumpF = { f, pos: pp, mid }; snap = true;
@@ -681,7 +753,7 @@ function placeCamera(m, t, dt) {
     want.copy(g0).lerp(TG.worldAt(-6, -10, TG.zAt(0) + 3.2), a); look.copy(g1); fov = 38; k = 1.5;
   } else if (shot === "start") {
     const lead = ORDER[0];
-    want.copy(TG.worldAt(lead.s + 30, TG.hwAt(lead.s + 30) + 10, TG.zAt(lead.s + 30) + 9)); look.copy(lead.pos); look.y += 1; fov = 46; k = 3;
+    { const s30 = TG.adv(lead.s, 30); want.copy(TG.worldAt(s30, TG.hwAt(s30) + 10, TG.zAt(s30) + 9)); } look.copy(lead.pos); look.y += 1; fov = 46; k = 3;
   }
   if (!up) camUp.set(0, 1, 0);
   // stay above the ground
@@ -716,27 +788,34 @@ function applyViewOffset() {
 }
 
 // ------------------------------------------------------------------ HUD: timing tower
-const ROW_H = N <= 16 ? 26 : 21;   // motos have 12 riders (v4): bigger rows
-$("tower").style.setProperty("--rows", N); $("tower").style.setProperty("--rowh", ROW_H + "px");
-app.classList.toggle("few", N <= 16);
+let ROW_H = 21, towerN = -1;   // rows are bigger when few riders race (11 in the v6 main race, 12 in old motos)
+function setTowerSize(n) {
+  if (n === towerN) return; towerN = n; ROW_H = n <= 16 ? 26 : 21;
+  $("tower").style.setProperty("--rows", n); $("tower").style.setProperty("--rowh", ROW_H + "px");
+  app.classList.toggle("few", n <= 16);
+  spacer.style.height = n * ROW_H + "px";
+  for (const r of rowEls) r.last = "";
+}
 const rowsEl = $("rows");
 const rowEls = RIDERS.map((r, i) => {
   const d = document.createElement("div"); d.className = "row"; d.dataset.i = i;
   d.innerHTML = `<span class="p"></span><span class="c" style="background:${r.color}"></span><span class="n"><em>${r.number}</em>${esc(r.name.toUpperCase())}<small>${esc(r.bot)}</small></span><span class="g r"></span><span class="ty r"></span>`;
   rowsEl.appendChild(d); return { el: d, p: d.children[0], g: d.children[3], ty: d.children[4], last: "" };
 });
-{ const spacer = document.createElement("div"); spacer.style.height = N * ROW_H + "px"; rowsEl.appendChild(spacer); }
+const spacer = document.createElement("div"); rowsEl.appendChild(spacer);
 rowsEl.addEventListener("click", (e) => { const row = e.target.closest(".row"); if (row) setFollow(row.dataset.i); });
 let towerAt = 0;
 function hudTower(m, t) {
   const now = performance.now(); if (now - towerAt < 200) return; towerAt = now;
+  setTowerSize(ORDER.length);
+  for (const o of S) { const R = rowEls[o.idx], h = !!o.absent; if (R.hidden !== h) { R.hidden = h; R.el.style.display = h ? "none" : ""; } }
   for (const o of ORDER) {
     const R = rowEls[o.idx], gp = gapOf(m, o, t);
     let g, cls = "g r";
     if (o.dnf && !o.finished) { g = "DNF"; cls += " dnf"; }
     else if (o.inPit && !o.finished) { g = "PIT"; cls += " pit"; }
     else if (o.isDown && !o.finished) { g = o.rstate >= 5 ? "REMOUNT" : o.rstate === 4 ? "WALKING" : "DOWN"; cls += " down"; }
-    else if (o.posn === 1) { g = o.finished ? "WINNER" : t < m.gateAt ? "GATE " + (gateOf(m, o.idx) + 1) : "LAP " + (o.lap + 1); cls += o.finished ? " fin" : ""; }
+    else if (o.posn === 1) { g = o.finished ? "WINNER" : t < m.gateAt ? "GATE " + (gateOf(m, o.idx) + 1) : "LAP " + Math.min(m.laps || 999, o.lap + 1); cls += o.finished ? " fin" : ""; }
     else if (gp && gp.laps) { g = "+" + gp.laps + (gp.laps > 1 ? " LAPS" : " LAP"); cls += " lap"; }
     else g = t < m.gateAt ? "GATE " + (gateOf(m, o.idx) + 1) : "+" + (gp ? gp.s.toFixed(1) : "0.0");
     const ty = o.tire != null ? Math.round(o.tire * 100) : null;
@@ -803,17 +882,28 @@ function hudStrap() { $("strap").classList.toggle("in", performance.now() - stra
 // ------------------------------------------------------------------ HUD: clock and flags
 function hudClock(m, t) {
   const lead = ORDER[0], el = $("clock");
-  const ph = m.id === "moto2" ? "MOTO 2" : "MOTO 1";
+  const ph = raceLabel(m);
   let tm, fl = "", flc = "";
-  if (t < m.gateAt) { tm = "30:00"; fl = "GATE " + (m.gateAt - t).toFixed(1); flc = "gate"; }
-  else if (t < m.clockEnd) { tm = fmtT(m.clockEnd - t); }
-  else {
-    tm = "0:00";
-    if (t >= m.leaderFin) { fl = "FINISH"; flc = "cheq"; }
-    else if (m.whiteT != null && t >= m.whiteT) { fl = "LAST LAP"; flc = "white"; }
-    else { fl = "+2 LAPS"; flc = "extra"; }
+  const lapNow = lead ? Math.max(1, Math.min(m.laps || 999, m.finLap[lead.idx] && lead.finished ? m.finLap[lead.idx] : lead.lap + 1)) : 1;
+  if (m.laps != null) {   // v6: a race of N laps, no clock (SPEC §20): LAP x / N, white flag on the last lap, chequered flag at the end
+    if (t < m.gateAt) { tm = "LAP 0 / " + m.laps; fl = "GATE " + Math.max(0, m.gateAt - t).toFixed(1); flc = "gate"; }
+    else {
+      tm = "LAP " + lapNow + " / " + m.laps;
+      if (t >= m.leaderFin) { fl = "FINISH"; flc = "cheq"; }
+      else if (lead && lead.lap + 1 >= m.laps) { fl = "WHITE FLAG"; flc = "white"; }
+    }
+    el.children[0].textContent = ph; el.classList.add("laps");
+  } else {
+    if (t < m.gateAt) { tm = "30:00"; fl = "GATE " + (m.gateAt - t).toFixed(1); flc = "gate"; }
+    else if (t < m.clockEnd) { tm = fmtT(m.clockEnd - t); }
+    else {
+      tm = "0:00";
+      if (t >= m.leaderFin) { fl = "FINISH"; flc = "cheq"; }
+      else if (m.whiteT != null && t >= m.whiteT) { fl = "LAST LAP"; flc = "white"; }
+      else { fl = "+2 LAPS"; flc = "extra"; }
+    }
+    el.children[0].textContent = ph + (t >= m.gateAt ? "  LAP " + lapNow : ""); el.classList.remove("laps");
   }
-  el.children[0].textContent = ph + (t >= m.gateAt ? "  LAP " + Math.max(1, (m.finLap[lead.idx] && lead.finished ? m.finLap[lead.idx] : lead.lap + 1)) : "");
   el.children[1].textContent = tm;
   el.children[2].textContent = fl; el.children[2].className = "fl " + flc;
 }
@@ -875,11 +965,11 @@ function hudTele(m, t) {
   }
   let st = "", sc = "state";
   if (o.finished) st = J("FINISHED", "P" + o.posn);
-  else if (o.dnf) { st = J("DNF", "OUT OF THE MOTO"); sc += " down"; }
+  else if (o.dnf) { st = J("DNF", "OUT OF THE RACE"); sc += " down"; }
   else if (o.inPit) { st = J("MECHANICS AREA", "LAP " + (o.lap + 1)); sc += " air"; }
   else if (o.isDown) { st = J(DOWN_TXT[o.rstate] || "DOWN", Math.max(0, o.down || 0).toFixed(1) + " S"); sc += " down"; }
   else if (o.air) { st = J("AIRBORNE", Math.max(0, o.z - TG.zAt(o.s)).toFixed(1) + " M UP"); sc += " air"; }
-  else st = J(TG.section(o.s).label.toUpperCase(), "LAP " + (o.lap + 1));
+  else st = J(onSpur(o.s) ? "START STRAIGHT" : TG.section(o.s).label.toUpperCase(), "LAP " + (o.lap + 1));
   if (TE.state._h !== st) { TE.state.innerHTML = st; TE.state._h = st; } TE.state.className = sc;
 }
 
@@ -970,14 +1060,21 @@ function updateScreen(m, t, title) {
 let PHASE = null, MI = 0, t = 0, playing = true, speed = +(P.get("speed") || 1), last = performance.now();
 const SPEEDS = [1, 2, 4, 8, 16, 32];
 const playBtn = $("play"), seekEl = $("seek");
+const isRace = (p) => !!p && (p.startsWith("moto") || p === "main" || (V6 && p === "qualifying"));
 for (const s of SPEEDS) { const b = document.createElement("button"); b.textContent = s + "x"; b.dataset.s = s; b.onclick = () => setSpeed(s); $("speeds").appendChild(b); }
 function setSpeed(s) { speed = s; [...$("speeds").children].forEach((b) => b.classList.toggle("on", +b.dataset.s === s)); }
 setSpeed(SPEEDS.includes(speed) ? speed : 1);
 function setPlaying(p) { playing = p; playBtn.innerHTML = p ? ICON.pause : ICON.play; playBtn.setAttribute("aria-label", p ? "Pause" : "Play"); }
 function curMoto() { return MOTOS[MI]; }
 function resetView() { SND.cut(); cut = true; cutBodies = true; parts.length = 0; bannerEv = null; prevAir.fill(0); prevDown.fill(1); syncWear(true); }
-function seek(v) { const m = curMoto(); dir.replay = null; t = clamp(v, 0, m.duration); dir.until = 0; dir.cue = null; resetView(); }
-playBtn.onclick = () => { if (!playing && t >= curMoto().duration) seek(0); setPlaying(!playing); };
+// the live edge of a race (seconds) and whether the race is still coming in
+const edgeOf = (m) => Math.max(0, (m.frames - 1) / m.hz);
+const racing = (m) => !!LIVE && !!m && !m.fixed && !m.done;
+function seek(v, user = true) {
+  const m = curMoto(); dir.replay = null; t = clamp(v, 0, m.duration); dir.until = 0; dir.cue = null; resetView();
+  if (user && LIVE) live.follow = !racing(m) ? live.follow : edgeOf(m) - t < LIVE_DELAY + 5 && PHASE === live.view;
+}
+playBtn.onclick = () => { const m = curMoto(); if (!playing && t >= m.duration && !racing(m)) seek(0); setPlaying(!playing); };
 seekEl.oninput = () => seek((seekEl.value / 10000) * curMoto().duration);
 $("nextCrash").onclick = () => { const e = curMoto().crashes.find((c) => c.t > t + 4); if (e) { seek(e.t - 3.5); setPlaying(true); } };
 $("nextLead").onclick = () => { const e = curMoto().leadChanges.find((c) => c.t > t + 5); if (e) { seek(e.t - 5); setPlaying(true); } };
@@ -992,17 +1089,18 @@ followSel.onchange = () => setFollow(followSel.value);
 function setFollow(v) { followPick = v; followSel.value = v; dir.until = 0; dir.cue = null; cut = true; if (v !== "auto") strapFor(+v, "followed"); }
 function buildMarks(m) {
   const mk = $("marks"); mk.innerHTML = "";
-  const add = (tt, cls, title) => { const i = document.createElement("i"); i.className = cls; i.style.left = (100 * tt / m.duration) + "%"; i.title = title; mk.appendChild(i); };
+  const dur = Math.max(1, m.duration);
+  const add = (tt, cls, title) => { const i = document.createElement("i"); i.className = cls; i.style.left = (100 * tt / dur) + "%"; i.title = title; mk.appendChild(i); };
   for (const e of m.crashes) add(e.t, e.kind === "dnf" ? "dnf" : "", `${fmtT(e.t)} ${e.kind}: ${e.rider} (${e.text})`);
   for (const e of m.events) if (e.kind === "pit_in") add(e.t, "pit", `${fmtT(e.t)} pit stop: ${e.rider}`); else if (e.kind === "rain") add(e.t, "rain", `${fmtT(e.t)} ${e.text || "rain"}`);
   for (const e of m.leadChanges) add(e.t, "lead", `${fmtT(e.t)} lead change: ${RIDERS[e.rider].name}`);
-  add(m.clockEnd, "clock", "30:00: clock out");
+  if (isFinite(m.clockEnd)) add(m.clockEnd, "clock", "30:00: clock out");
   if (m.whiteT != null) add(m.whiteT, "flag", "white flag");
   if (isFinite(m.leaderFin)) add(m.leaderFin, "flag", "chequered flag");
 }
 window.addEventListener("keydown", (e) => {
   if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT" && e.target.type !== "range") return;
-  if (!PHASE || !PHASE.startsWith("moto")) return;
+  if (!isRace(PHASE)) return;
   if (e.key === " ") { playBtn.onclick(); e.preventDefault(); }
   const n = "12345678".indexOf(e.key); if (n >= 0) camWrap.children[n].click();
   if (e.key === "ArrowRight") seek(t + 10 * Math.max(1, speed / 4)); if (e.key === "ArrowLeft") seek(t - 10 * Math.max(1, speed / 4));
@@ -1011,15 +1109,89 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "q" || e.key === "Q") { gov.low = !gov.low; applyQuality(); }
 });
 
+// ------------------------------------------------------------------ live (SPEC §24)
+// Poll /api/live about once a second, append the new frames, play LIVE_DELAY seconds behind the live edge. "follow" = the
+// viewer shows the server's current phase at the live edge; scrubbing back or opening another phase shows REPLAY until you jump
+// back to live. The server's phase changes (break, main race, podium, next event) are followed while following.
+const live = { follow: true, view: null, info: LIVE ? LIVE.info : null, polling: false, fails: 0, other: null, reloading: false };
+function viewOf(info) {   // the viewer phase of a server phase
+  const ph = info.phase;
+  if (!V6) return ph === "main" ? "moto2" : "qualifying";
+  return ph === "next" ? "podium" : ph || "qualifying";
+}
+if (LIVE) live.view = viewOf(live.info);
+const liveBadge = $("livebadge"), jumpBtn = $("jumplive");
+function paintLive() {
+  if (!liveBadge) return;
+  const on = !!LIVE;
+  liveBadge.hidden = !on && !live.other;
+  if (!on) { liveBadge.className = "livebadge other"; liveBadge.innerHTML = live.other ? `<a href="/">LIVE NOW</a>` : ""; jumpBtn.hidden = true; return; }
+  const m = curMoto(), rac = isRace(PHASE) && racing(m);
+  const key = live.follow + "|" + PHASE;
+  if (liveBadge._k !== key) {
+    liveBadge._k = key;
+    liveBadge.className = "livebadge " + (live.follow ? "on" : "off");
+    liveBadge.innerHTML = live.follow ? "<i></i>LIVE" : "<i></i>REPLAY";
+  }
+  jumpBtn.hidden = live.follow;
+  if (rac && live.follow) { const lag = (edgeOf(m) - t); liveBadge.title = "about " + lag.toFixed(0) + " s behind the live edge"; }
+}
+jumpBtn && (jumpBtn.onclick = () => jumpToLive());
+function jumpToLive() {
+  if (!LIVE) return;
+  live.follow = true;
+  const sv = viewOf(live.info);
+  setPhase(sv, { live: true, play: true });
+}
+function onLive(info) {
+  live.info = info;
+  for (const m of LIVE.motos) { if (!m.cum || m.frames > m.dN || m.events !== m.evSeen) { derive(m); m.evSeen = m.events; } }
+  const sv = viewOf(info);
+  if (live.view !== sv) {
+    const prevView = live.view; live.view = sv;
+    // a finished race gets its final caches (clips, passes, incidents) once the server has moved on
+    for (const m of LIVE.motos) if (!m.fixed && ((m.id === "qualifying" && sv !== "qualifying") || (m.id === "main" && (sv === "podium")))) { derive(m); m.fixed = true; m.done = true; m.incidents = m.passes = m.passSt = m.clips = m.cues = null; }
+    if (PHASE && live.follow && PHASE !== sv) setPhase(sv, { live: true, play: true });
+    else if (!live.follow && prevView === PHASE && isRace(PHASE) === false) { /* stays on the screen the viewer chose */ }
+  }
+  if (PHASE === "podium") paintNext();
+  const m = curMoto();
+  if (isRace(PHASE) && racing(m)) {
+    if (!(performance.now() - liveMarksAt < 5000)) { liveMarksAt = performance.now(); m.cues = cuesFor(m); buildMarks(m); }
+  }
+}
+let liveMarksAt = 0;
+async function livePoll() {
+  if (!LIVE || live.polling || live.reloading) return;
+  live.polling = true;
+  try {
+    const info = await LIVE.poll();
+    if (!info) { if (++live.fails > 5) { live.follow = false; } return; }
+    live.fails = 0;
+    if (info.event !== EV.id) {   // the next event: new track, weather and riders: reload into it
+      live.reloading = true; const u = new URL(location.href); u.search = ""; location.replace(u.href); return;
+    }
+    onLive(info);
+  } catch (e) { live.fails++; console.warn("live poll", e); }
+  finally { live.polling = false; }
+}
+// without live (an old event, or ?event=): is the server live right now? then a LIVE NOW button leads there
+async function checkLiveNow() {
+  if (!LIVE_CAPABLE || LIVE) return;
+  const info = await liveInfo(); const was = live.other; live.other = info.active ? info : null;
+  if (!!was !== !!live.other) paintLive();
+}
+
 // ------------------------------------------------------------------ wear on the track
 let wearKey = "";
 function syncWear(force) {
   let key, snap = null, kr = 1, kb = 1;
-  if (PHASE === "qualifying") key = "fresh";
-  else if (PHASE === "intermission") {
-    const m2 = MOTOS[1], m1 = MOTOS[0];
-    if (m2 && m2.wear) { snap = m2.wear.snaps[0]; key = "m2-0"; } else if (m1 && m1.wear) { snap = m1.wear.snaps.at(-1); kr = 0.85; kb = 0.6; key = "m1-groomed"; }
-  } else if (PHASE === "overall") { const m = MOTOS.at(-1); if (m.wear) { snap = m.wear.snaps.at(-1); key = m.id + "-end"; } }
+  const last2 = MOTOS.at(-1);
+  if (PHASE === "qualifying" && !V6) key = "fresh";
+  else if (PHASE === "intermission" || PHASE === "break") {
+    const m2 = V6 ? motoOf("main") : MOTOS[1], m1 = V6 ? motoOf("qualifying") : MOTOS[0];
+    if (m2 && m2.wear) { snap = m2.wear.snaps[0]; key = "m2-0"; } else if (m1 && m1.wear) { snap = m1.wear.snaps.at(-1); kr = 0.85; kb = 0.6; key = "m1-groomed"; } else key = "none";
+  } else if (PHASE === "overall" || PHASE === "podium") { const m = last2; if (m && m.wear) { snap = m.wear.snaps.at(-1); key = m.id + "-end"; } else key = "none"; }
   else { const m = curMoto(); snap = m.wearAt(t); key = m.id + ":" + (snap ? snap.t : "none"); }
   if (reel.on) { snap = reel.m.wearAt(reel.t); key = reel.m.id + ":" + (snap ? snap.t : "none"); kr = 1; kb = 1; }
   if (!force && key === wearKey) return;
@@ -1028,30 +1200,49 @@ function syncWear(force) {
 }
 
 // ------------------------------------------------------------------ phases
-const PHASES = [["qualifying", "Qualifying"], ["moto1", "Moto 1"], ["intermission", "Intermission"], ["moto2", "Moto 2"], ["overall", "Overall"]].filter(([id]) => id !== "moto2" && id !== "intermission" || MOTOS.length > 1);
+const PHASES = V6 ? [["qualifying", "Qualifying"], ["break", "Break"], ["main", "Main race"], ["podium", "Podium"]]
+  : [["qualifying", "Qualifying"], ["moto1", "Moto 1"], ["intermission", "Intermission"], ["moto2", "Moto 2"], ["overall", "Overall"]].filter(([id]) => id !== "moto2" && id !== "intermission" || MOTOS.length > 1);
 const visited = new Set();
 const nav = $("phases");
 PHASES.forEach(([id, label], i) => {
   if (i) { const s = document.createElement("span"); s.className = "sep"; nav.appendChild(s); }
-  const b = document.createElement("button"); b.dataset.p = id; b.innerHTML = `<i></i>${label.toUpperCase()}`; b.onclick = () => setPhase(id); nav.appendChild(b);
+  const b = document.createElement("button"); b.dataset.p = id; b.innerHTML = `<i></i>${label.toUpperCase()}`; b.onclick = () => userPhase(id); nav.appendChild(b);
 });
+// what exists so far (live: later phases are not available yet)
+function phaseAvailable(id) {
+  if (!LIVE) return true;
+  const o = ["qualifying", "break", "main", "podium"], k = o.indexOf(id), cur = o.indexOf(live.view || "qualifying");
+  return k <= cur && (id !== "main" || !!motoOf("main"));
+}
+function paintPhases() { [...nav.querySelectorAll("button")].forEach((b) => { b.disabled = !phaseAvailable(b.dataset.p); }); }
+function userPhase(id) {
+  if (!phaseAvailable(id)) return;
+  const wantLive = !!LIVE && id === live.view;
+  setPhase(id, { live: wantLive });
+  if (LIVE) live.follow = wantLive;
+}
 const motoT = {};
+const raceMotoOf = (id) => (V6 ? motoOf(id) : id === "moto2" ? MOTOS[1] : id === "moto1" ? MOTOS[0] : null);
 function setPhase(id, opts = {}) {
-  if (PHASE && PHASE.startsWith("moto")) motoT[PHASE] = t;
+  if (PHASE && isRace(PHASE)) motoT[PHASE] = t;
   if (reel.on) { reel.done = null; endReel(); }
   dir.replay = null; $("replayTag").hidden = true; cockpitOff();
   if (PHASE) visited.add(PHASE);
-  PHASE = id; app.dataset.phase = id;
+  PHASE = id; app.dataset.phase = id; app.dataset.race = isRace(id) ? "1" : "0";
   [...nav.querySelectorAll("button")].forEach((b) => { b.classList.toggle("on", b.dataset.p === id); b.classList.toggle("done", visited.has(b.dataset.p) && b.dataset.p !== id); });
+  paintPhases();
   const panel = $("panel");
   cut = true; cutBodies = true; parts.length = 0; screenAt = 0;
-  if (id.startsWith("moto")) {
-    MI = id === "moto2" ? 1 : 0;
+  if (isRace(id)) {
+    MI = Math.max(0, MOTOS.indexOf(raceMotoOf(id)));
     const m = curMoto();
+    derive(m);
     m.cues = m.cues || cuesFor(m);
     panel.hidden = true; viewOffset = 0; applyViewOffset(); camera.updateProjectionMatrix();
     buildMarks(m);
-    t = opts.t != null ? clamp(opts.t, 0, m.duration) : motoT[id] ?? Math.max(0, m.gateAt - 9);
+    if (opts.t != null) t = clamp(opts.t, 0, m.duration);
+    else if (LIVE && opts.live && racing(m)) t = Math.max(0, edgeOf(m) - LIVE_DELAY);   // join the live edge
+    else t = motoT[id] ?? Math.max(0, m.gateAt - 9);
     dir.until = 0; dir.cue = null; bannerEv = null; prevDown.fill(1); prevAir.fill(0);
     for (const r of rowEls) r.last = "";
     setPlaying(opts.play ?? true);
@@ -1064,14 +1255,18 @@ function setPhase(id, opts = {}) {
     const screen = () => {
       panel.hidden = false; panel.scrollTop = 0; viewOffset = 0.28; applyViewOffset(); camera.updateProjectionMatrix(); cut = true; cutBodies = true;
       if (id === "intermission") { renderIntermission(panel); const m = MOTOS[1] || MOTOS[0]; poseStatic(m, 0); orbit = { c: B.mid.clone().setY(TG.zAt(0) + 4), r: Math.max(B.x1 - B.x0, B.z1 - B.z0) * 0.62, h: 150, speed: 0.025, a0: 0.5, fov: 40 }; }
+      if (id === "break") { renderBreak(panel); const m = motoOf("main") || motoOf("qualifying"); poseStatic(m, 0); orbit = { c: TG.worldAt(-2, 4, TG.zAt(0) + 0.8), r: 34, h: 11, speed: 0.04, a0: 2.2, fov: 42 }; }
       if (id === "overall") { renderOverall(panel); const m = MOTOS.at(-1); poseStatic(m, m.duration); orbit = { c: TG.worldAt(14, 0, TG.zAt(14) + 3), r: 42, h: 13, speed: 0.04, a0: 4.0, fov: 46 }; }
+      if (id === "podium") { renderPodium(panel); const m = motoOf("main") || MOTOS.at(-1); poseStatic(m, Math.max(0, m.duration)); orbit = { c: TG.worldAt(14, 0, TG.zAt(14) + 3), r: 42, h: 13, speed: 0.04, a0: 4.0, fov: 46 }; }
       wearKey = ""; syncWear(true);
     };
     if (id === "qualifying") { wearKey = ""; syncWear(true); }
     else if (opts.reel === false) screen();
+    else if (id === "break") startReel(motoOf("qualifying"), "QUALIFYING HIGHLIGHTS", screen);
+    else if (id === "podium") startReel(motoOf("main") || MOTOS.at(-1), "MAIN RACE HIGHLIGHTS", screen);
     else startReel(id === "intermission" ? MOTOS[0] : MOTOS.at(-1), id === "intermission" ? "MOTO 1 HIGHLIGHTS" : (MOTOS.length > 1 ? "MOTO 2" : "MOTO 1") + " HIGHLIGHTS", screen);
   }
-  const u = new URL(location.href); u.searchParams.set("phase", id); u.searchParams.set("event", EV.id); history.replaceState(null, "", u);
+  if (!LIVE) { const u = new URL(location.href); u.searchParams.set("phase", id); u.searchParams.set("event", EV.id); history.replaceState(null, "", u); }
   if (EMBED) try { parent.postMessage({ mx: "phase", phase: id, event: EV.id }, "*"); } catch {}
 }
 
@@ -1082,14 +1277,14 @@ function riderCell(name) {
   return `<span class="sw" style="background:${r.color}"></span><span class="num">${r.number}</span><b>${esc(name)}</b>`;
 }
 const NG = 40;   // gates across the start funnel (SPEC §1); the 12 moto riders pick from them
-function gateDiagram(gates, orderNames) {
+function gateDiagram(gates, orderNames, NGv = NG) {
   const cells = [];
   const byGate = {}; for (const [nm, g] of Object.entries(gates)) byGate[g] = nm;
-  for (let g = 0; g < NG; g++) {
+  for (let g = 0; g < NGv; g++) {
     const nm = byGate[g], r = nm != null ? RIDERS[byName[nm]] : null, pickN = nm != null ? orderNames.indexOf(nm) + 1 : 0;
     cells.push(`<div title="${nm ? esc(nm) + ", pick " + pickN : "gate " + (g + 1) + " empty"}" style="${r ? `background:linear-gradient(180deg, ${r.color}, ${r.color}88)` : ""}"><b>${pickN || ""}</b><span>${g + 1}</span></div>`);
   }
-  return `<div class="gatepick">${cells.join("")}</div><div class="gatenote"><span>INSIDE: GATE 1 (TURN 1 IS A LEFT)</span><span>NUMBER = PICK ORDER</span><span>OUTSIDE: GATE ${NG}</span></div>`;
+  return `<div class="gatepick" style="grid-template-columns:repeat(${NGv}, 1fr)">${cells.join("")}</div><div class="gatenote"><span>INSIDE: GATE 1 (TURN 1 IS A LEFT)</span><span>NUMBER = PICK ORDER</span><span>OUTSIDE: GATE ${NGv}</span></div>`;
 }
 function renderQualifying(el) {
   const q = (EV.qualifying || []).slice().sort((a, b) => a.order - b.order), pole = q[0] ? q[0].best_lap : 0;
@@ -1208,6 +1403,82 @@ function renderOverall(el) {
   $("again").onclick = () => { for (const k in motoT) delete motoT[k]; visited.clear(); setPhase("qualifying"); };
 }
 
+// ------------------------------------------------------------------ v6 screens: break (gate pick of the top 11) and podium
+const AMA = [25, 22, 20, 18, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
+const fmtRace = (x) => (x == null || !isFinite(x) ? "-" : Math.floor(x / 60) + ":" + (x % 60).toFixed(1).padStart(4, "0"));
+function gapTxt(r) { return r.gap == null ? "" : r.laps_down ? "+" + r.laps_down + " L" : "+" + (+r.gap).toFixed(1); }
+function renderBreak(el) {
+  const qm = motoOf("qualifying"), mm = motoOf("main");
+  const res = qm ? qm.results : [], q = (EV.qualifying || []).slice().sort((a, b) => (a.order ?? a.pos ?? 99) - (b.order ?? b.pos ?? 99));
+  const gridN = mm ? mm.present.length : (EV.grid || EV.main_riders || q.filter((e) => e.qualified).length || 11);
+  const rows = (q.length ? q : res).map((e, i) => ({ name: e.name, pos: e.order ?? e.pos ?? i + 1, qualified: e.qualified != null ? e.qualified : i < gridN, gate: e.gate ?? (mm && mm.meta.gates ? mm.meta.gates[e.name] : null) }));
+  const rBy = Object.fromEntries(res.map((r) => [r.name, r]));
+  const gates = {}; for (const r of rows) if (r.qualified && r.gate != null) gates[r.name] = r.gate;
+  const NGv = Math.max(24, ...Object.values(gates).map((g) => g + 1), (mm && mm.meta.gate_count) || 0);
+  const picks = rows.filter((r) => r.qualified).map((r) => r.name);
+  const cutAt = rows.findIndex((r) => !r.qualified);
+  const nQ = rows.length || N, laps = qm ? qm.laps : 8, mlaps = mm ? mm.laps : 20;
+  el.innerHTML = `<h2>BREAK <span>/</span> GATE PICK</h2><div class="sub">${nQ} riders raced ${laps || "the"} laps of qualifying. The top ${gridN} pick their gates, in finishing order, for the ${mlaps || ""}-lap main race.</div>
+    ${picks.length ? gateDiagram(gates, picks, NGv) : ""}
+    <table class="t"><thead><tr><th>#</th><th>RIDER</th><th>BOT</th><th class="r">LAPS</th><th class="r">TIME</th><th class="r">GAP</th><th class="r">BEST LAP</th><th class="r">GATE</th></tr></thead><tbody>
+    ${rows.map((e, i) => { const r = rBy[e.name] || {}, bot = (RIDERS[byName[e.name]] || {}).bot || "";
+      return `<tr class="${i === 0 ? "p1" : ""}${e.qualified ? "" : " dnq"}${i === cutAt ? " cut" : ""}"><td><b>${e.pos}</b></td><td>${riderCell(e.name)}</td><td class="bot">${esc(bot)}</td><td class="r">${r.laps ?? ""}</td><td class="r">${r.dnf ? "DNF" : fmtRace(r.time)}</td><td class="r">${gapTxt(r)}</td><td class="r">${fmtLap(r.best_lap)}</td><td class="r"><b>${e.qualified && e.gate != null ? e.gate + 1 : e.qualified ? "" : "OUT"}</b></td></tr>`; }).join("")}
+    </tbody></table>
+    <div class="btnrow">${mm ? `<button class="btn" id="goMain">Watch the main race</button>` : `<span class="nextnote" id="goMainWait">The main race starts shortly</span>`}<button class="btn ghost" id="hlQ">Qualifying highlights</button><button class="btn ghost" id="backQ">Qualifying race</button></div>`;
+  if (mm) $("goMain").onclick = () => userPhase("main");
+  $("hlQ").onclick = () => { setPhase("break"); if (LIVE) live.follow = live.view === "break"; };
+  $("backQ").onclick = () => { setPhase("qualifying", { t: Math.max(0, (qm ? qm.duration : 0) - 1), play: false }); if (LIVE) live.follow = false; };
+}
+function renderPodium(el) {
+  const mm = motoOf("main") || MOTOS.at(-1);
+  const res = (mm ? mm.results : []).slice().sort((a, b) => (a.pos ?? 99) - (b.pos ?? 99));
+  const ptsBy = Object.fromEntries((EV.points || []).map((p) => [p.name, p]));
+  const ptOf = (r) => { const p = ptsBy[r.name]; const v = p ? (p.main_pts ?? p.points ?? p.total) : null; return v != null ? v : r.pos <= 20 ? AMA[r.pos - 1] : 0; };
+  const qpos = Object.fromEntries((EV.qualifying || []).map((e) => [e.name, e.order ?? e.pos]));
+  const top = res.slice(0, 3), by = (k) => top[k];
+  const pod = [by(1), by(0), by(2)].map((p, k) => p ? `<div class="p${[2, 1, 3][k]}" style="--c:${RIDERS[byName[p.name]]?.color || "#888"}"><em>${[2, 1, 3][k]}</em><b>${esc(p.name.toUpperCase())}</b><small>${J((RIDERS[byName[p.name]]?.bot || "").toUpperCase() + " BOT", ptOf(p) + " PTS", p.time != null ? fmtRace(p.time) : "")}</small></div>` : "<div></div>").join("");
+  const st = {}; for (const r of res) { const b = RIDERS[byName[r.name]]?.bot || "?"; (st[b] = st[b] || []).push(ptOf(r)); }
+  const styles = Object.entries(st).map(([b, a]) => [b, a.reduce((x, y) => x + y, 0) / a.length, Math.max(...a)]).sort((a, b) => b[1] - a[1]);
+  el.innerHTML = `<h2>PODIUM <span>/</span> RESULTS</h2><div class="sub">${mm ? raceLabel(mm) + ", " + (mm.laps || "") + " laps. " : ""}25, 22, 20, 18, 16, 15 down to 1 point for P1 to P20 by main race position.</div>
+    <div class="podium">${pod}</div>
+    <div class="cols"><div><h3>BY BOT STYLE (AVERAGE POINTS)</h3><table class="t"><thead><tr><th>STYLE</th><th class="r">AVG</th><th class="r">BEST</th><th></th></tr></thead><tbody>
+      ${styles.map(([b, avg, best]) => `<tr><td><b style="text-transform:uppercase">${esc(b)}</b></td><td class="r">${avg.toFixed(1)}</td><td class="r">${best}</td><td style="width:45%"><i style="display:block;height:8px;border-radius:4px;background:var(--red);width:${(avg / (styles[0][1] || 1)) * 100}%"></i></td></tr>`).join("")}</tbody></table></div>
+      <div id="nextev"></div></div>
+    <h3 style="margin-top:14px">MAIN RACE RESULTS</h3>
+    <table class="t"><thead><tr><th>POS</th><th>RIDER</th><th>BOT</th><th class="r">QUAL</th><th class="r">LAPS</th><th class="r">TIME</th><th class="r">GAP</th><th class="r">BEST LAP</th><th class="r">PTS</th></tr></thead><tbody>
+    ${res.map((r, i) => `<tr class="${i === 0 ? "p1" : ""}"><td><b>${r.dnf ? "DNF" : r.pos}</b></td><td>${riderCell(r.name)}</td><td class="bot">${esc(RIDERS[byName[r.name]]?.bot || "")}</td><td class="r">${qpos[r.name] ?? ""}</td><td class="r">${r.laps ?? ""}</td><td class="r">${fmtRace(r.time)}</td><td class="r">${gapTxt(r)}</td><td class="r">${fmtLap(r.best_lap)}</td><td class="r"><b>${ptOf(r)}</b></td></tr>`).join("")}
+    </tbody></table>
+    <div class="btnrow"><button class="btn ghost" id="hlLast">Main race highlights</button>${LIVE ? "" : `<button class="btn ghost" id="again">Watch again from qualifying</button>`}</div>`;
+  $("hlLast").onclick = () => { setPhase("podium"); if (LIVE) live.follow = live.view === "podium"; };
+  const ag = $("again"); if (ag) ag.onclick = () => { for (const k in motoT) delete motoT[k]; visited.clear(); setPhase("qualifying"); };
+  paintNext(true);
+}
+// the next event: countdown, track and weather preview (live; the server's /api/live "next")
+let nextKey = "";
+function paintNext(force) {
+  const el = $("nextev"); if (!el) return;
+  const nx = LIVE && live.info.next;
+  if (!nx) { if (el.innerHTML) el.innerHTML = ""; nextKey = ""; return; }
+  const secs = nx.at ? Math.max(0, Math.round((nx.at - Date.now()) / 1000)) : null;
+  const tr = nx.track || {}, wx = nx.weather || {}, key = [tr.name, tr.seed, wx.preset].join("|");
+  if (force || key !== nextKey || !el.firstChild) {
+    nextKey = key;
+    el.innerHTML = `<h3>NEXT EVENT</h3><div class="nextev"><div class="nx-t"><b id="nxcount">${secs != null ? fmtT(secs) : ""}</b><small>${secs != null ? "UNTIL THE NEXT EVENT" : ""}</small></div>
+      <div class="nx-i"><b>${esc((tr.name || "New track").toUpperCase())}</b><small>${J(wx.preset ? String(wx.preset).toUpperCase() : "", wx.ambient_c != null ? Math.round(wx.ambient_c) + DEG + "C" : "", tr.length ? (tr.length / 1000).toFixed(2) + " KM LAP" : "")}</small></div>
+      <canvas id="nxmap" width="260" height="170"></canvas></div>`;
+    drawNextMap($("nxmap"), tr);
+  } else { const c = $("nxcount"); if (c && secs != null) c.textContent = fmtT(secs); }
+}
+function drawNextMap(c, tr) {
+  if (!c) return; const g = c.getContext("2d"); g.clearRect(0, 0, c.width, c.height);
+  const X = tr.x, Y = tr.y; if (!X || !Y || !X.length) { g.fillStyle = "#8a93a6"; g.font = "700 13px 'Titillium Web', sans-serif"; g.fillText("TRACK MAP AT THE START", 14, 90); return; }
+  let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (let i = 0; i < X.length; i++) { x0 = Math.min(x0, X[i]); x1 = Math.max(x1, X[i]); y0 = Math.min(y0, Y[i]); y1 = Math.max(y1, Y[i]); }
+  const sc = Math.min((c.width - 24) / (x1 - x0 || 1), (c.height - 24) / (y1 - y0 || 1)), ox = (c.width - (x1 - x0) * sc) / 2, oy = (c.height - (y1 - y0) * sc) / 2;
+  g.beginPath(); for (let i = 0; i < X.length; i += 2) { const px = ox + (X[i] - x0) * sc, py = c.height - (oy + (Y[i] - y0) * sc); i ? g.lineTo(px, py) : g.moveTo(px, py); } g.closePath();
+  g.lineJoin = "round"; g.strokeStyle = "rgba(0,0,0,0.6)"; g.lineWidth = 9; g.stroke(); g.strokeStyle = "#c79a6c"; g.lineWidth = 4; g.stroke();
+}
+setInterval(() => { if (PHASE === "podium" && LIVE) paintNext(); }, 500);
+
 // ------------------------------------------------------------------ highlight reel (intermission: Moto 1, overall: Moto 2)
 // The best moments of the moto, a few seconds before to a few after each, chronological, the win last: crashes and
 // pile-ups (scored by riders involved, speed, how far the rider flew, landing on / running over someone), riders hit
@@ -1253,7 +1524,7 @@ function clipsFor(m) {
   }
   pickd.sort((a, b) => a.t - b.t);
   const win = m.events.find((e) => e.kind === "finish" && e.pos === 1);
-  if (win && byName[win.rider] != null) pickd.push({ t: win.t, t0: win.t - 6, t1: win.t + 3, rider: byName[win.rider], score: 99, kind: "WINNER", col: "#fff", lt: true, title: win.rider.toUpperCase(), sub: J("WINS " + (m.id === "moto2" ? "MOTO 2" : "MOTO 1"), (m.results[0]?.laps ? m.results[0].laps + " LAPS" : "")), shots: [[0, "tv"], [4, "side"]] });
+  if (win && byName[win.rider] != null) pickd.push({ t: win.t, t0: win.t - 6, t1: win.t + 3, rider: byName[win.rider], score: 99, kind: "WINNER", col: "#fff", lt: true, title: win.rider.toUpperCase(), sub: J("WINS " + raceLabel(m), (m.results[0]?.laps ? m.results[0].laps + " LAPS" : "")), shots: [[0, "tv"], [4, "side"]] });
   return (m.clips = pickd);
 }
 function startReel(m, title, done) {
@@ -1311,11 +1582,11 @@ function reelFrame(dt) {
 // ------------------------------------------------------------------ weather (v3): sky, fog, light, rain, dust colour
 const wxNow = { rain: 0, overcast: -1 };
 function weatherRain() {
-  if (!WX.has && !MOTOS.some((m) => m.has("rain"))) return 0;
+  if (!WX.has && !MOTOS.some((m) => m.has("rain")) || !MOTOS.length) return 0;
   if (reel.on) return reel.m.rainAt(reel.t);
-  if (PHASE && PHASE.startsWith("moto")) return curMoto().rainAt(t);
+  if (isRace(PHASE)) return curMoto().rainAt(t);
   if (PHASE === "qualifying") return MOTOS[0].rainAt(MOTOS[0].gateAt);
-  if (PHASE === "intermission") { const m = MOTOS[1] || MOTOS[0]; return m.rainAt(m.gateAt); }
+  if (PHASE === "intermission" || PHASE === "break") { const m = (V6 ? motoOf("main") : MOTOS[1]) || MOTOS[0]; return m.rainAt(m.gateAt); }
   const m = MOTOS.at(-1); return m.rainAt(m.duration);
 }
 function updateWeather(dt, animDt) {
@@ -1329,6 +1600,7 @@ function updateWeather(dt, animDt) {
   dustFx.mat.uniforms.uColor.value.copy(DUST_DRY).lerp(DUST_HOT, WX.heat).lerp(DUST_WET, clamp((surf.wet - 0.25) / 0.5, 0, 1));
   dustFx.mat.uniforms.uAlpha.value = 0.5 + 0.12 * WX.heat;
   rain.update(camera, r, animDt);
+  dustSys.setWeather({ heat: WX.heat, sunColor: world.sun.color, wind: [1.6, 0.7] });
   hudWeather(r);
 }
 function wearHasMoisture() { return MOTOS.some((m) => m.hasMoisture); }
@@ -1356,40 +1628,52 @@ const prof = { js: 0, render: 0, frame: 0 };
 function frame(now) {
   requestAnimationFrame(frame);
   const t0 = performance.now();
-  const dt = Math.min(0.1, (now - last) / 1000); last = now; wall += dt;
+  const dt = Math.min(0.1, (now - last) / 1000), rdt = Math.min(0.5, (now - last) / 1000); last = now; wall += dt;
   govern(dt, now);
   world.update(wall);
-  updateWeather(dt, playing || reel.on || !(PHASE && PHASE.startsWith("moto")) ? dt : 0);
+  updateWeather(dt, playing || reel.on || !isRace(PHASE) ? dt : 0);
   if (reel.on) reelFrame(dt);
-  else if (PHASE && PHASE.startsWith("moto")) {
+  else if (isRace(PHASE)) {
     const m = curMoto();
+    if (m.frames > m.dN) derive(m);
+    const rac = racing(m), lag = rac ? edgeOf(m) - t : 0;
     let sdt = playing ? dt * speed : 0;
+    if (rac && live.follow && !dir.replay) {   // live: about LIVE_DELAY behind the edge, easing back to it if the feed stalls or bunches up
+      const rate = lag > LIVE_DELAY + 3 ? 1.6 : lag > LIVE_DELAY + 1 ? 1.15 : lag < LIVE_DELAY - 1.5 ? 0.6 : lag < 0.8 ? 0 : 1;
+      sdt = playing ? rdt * rate : 0;   // real elapsed time: a slow machine must not fall behind the live feed
+    }
     if (dir.replay) {   // instant replay: half speed, then back to where the live action was
       sdt = playing ? dt * 0.5 : 0; t = Math.min(m.duration, t + sdt);
       if (t >= dir.replay.to) { t = dir.replay.back; dir.replay = null; dir.until = 0; resetView(); }
-    } else if (playing) { t = Math.min(m.duration, t + sdt); if (t >= m.duration) setPlaying(false); }
+    } else if (playing) { t = Math.min(rac ? Math.max(0, edgeOf(m) - 0.35) : m.duration, t + sdt); if (t >= m.duration && !rac) setPlaying(false); }
+    if (LIVE && rac && !dir.replay) {   // following or replaying: REPLAY until back near the edge
+      if (live.follow && lag > LIVE_DELAY + 12) { if (playing) { t = Math.max(0, edgeOf(m) - LIVE_DELAY); resetView(); } else live.follow = false; }   // a stalled client resyncs; a paused one is replaying
+      else if (!live.follow && playing && lag < LIVE_DELAY + 4 && PHASE === live.view) live.follow = true;
+    }
     $("replayTag").hidden = !dir.replay;
     sample(m, t); rank(m, t);
     if (direct(m, t) === "replay") { t = dir.replay.from; resetView(); sample(m, t); rank(m, t); }
     pose(sdt, playing && (speed <= 8 || !!dir.replay));
     placeCamera(m, t, dt);
-    stepDust(playing ? dt * Math.min(speed, 4) : 0);
+    stepDust(playing ? dt * Math.min(speed, 4) : 0, sdt);
     world.dropGates(t, m.gateAt);
     syncWear(false);
     hudTower(m, t); hudBanner(m, t); hudTele(m, t); hudMap(); hudTags(); hudClock(m, t); hudStrap();
-    updateScreen(m, t, (m.id === "moto2" ? "MOTO 2" : "MOTO 1") + "  " + (t < m.clockEnd ? fmtT(Math.min(1800, m.clockEnd - Math.max(t, m.gateAt))) : "+2"));
+    updateScreen(m, t, m.laps != null ? raceLabel(m) + "  LAP " + Math.min(m.laps, (ORDER[0] ? ORDER[0].lap : 0) + 1) + "/" + m.laps
+      : (m.id === "moto2" ? "MOTO 2" : "MOTO 1") + "  " + (t < m.clockEnd ? fmtT(Math.min(1800, m.clockEnd - Math.max(t, m.gateAt))) : "+2"));
     $("time").textContent = fmtT(t);
-    if (document.activeElement !== seekEl) seekEl.value = String(Math.round(10000 * t / m.duration));
+    if (document.activeElement !== seekEl) seekEl.value = String(Math.round(10000 * t / Math.max(0.1, m.duration)));
   } else if (PHASE) {
     cockpitOff();
     placeOrbit(wall, dt);
-    world.dropGates(PHASE === "overall" ? 1e9 : -1e9, 0);
+    world.dropGates(PHASE === "overall" || PHASE === "podium" ? 1e9 : -1e9, 0);
     stepDust(dt);
-    updateScreen(null, 0, { qualifying: "GATE PICK", intermission: "INTERMISSION", overall: "OVERALL" }[PHASE]);
+    updateScreen(null, 0, { qualifying: "GATE PICK", intermission: "INTERMISSION", overall: "OVERALL", break: "GATE PICK", podium: "PODIUM" }[PHASE]);
   }
+  if (LIVE) paintLive();
   dustFx.mat.uniforms.uScale.value = steamFx.mat.uniforms.uScale.value = renderer.domElement.height / (2 * Math.tan((camera.fov * Math.PI) / 360));
   // sound: engines, the field, one-shots, ambience (js/audio/index.js)
-  { const moto = PHASE && PHASE.startsWith("moto");
+  { const moto = isRace(PHASE);
     SND.frame({ dt, phase: reel.on ? "reel" : moto ? "moto" : "screen", playing: reel.on || (moto && playing), rate: reel.on ? (reel.slow ? 0.45 : 1) : dir.replay ? 0.5 : speed,
       S, target: dir.target, shot: reel.on || moto ? curShot : "heli", camera, m: reel.on ? reel.m : moto ? curMoto() : null, t: reel.on ? reel.t : t, wet: surf.wet, rain: wxNow.rain }); }
   const t1 = performance.now();
@@ -1398,8 +1682,11 @@ function frame(now) {
   prof.js += (t1 - t0 - prof.js) * 0.1; prof.render += (t2 - t1 - prof.render) * 0.1; prof.frame += (dt * 1000 - prof.frame) * 0.1;
 }
 // an event without a qualifying session (e.g. a player's quick test run) starts at its first moto
-const startPhase = PHASES.some(([p]) => p === P.get("phase")) ? P.get("phase")
-  : (EV.qualifying && EV.qualifying.length ? "qualifying" : "moto1");
-setPhase(startPhase, { t: P.get("t") != null ? +P.get("t") : undefined, play: P.get("pause") ? false : undefined });
+const startPhase = LIVE ? live.view : PHASES.some(([p]) => p === P.get("phase")) ? P.get("phase")
+  : V6 ? "qualifying" : (EV.qualifying && EV.qualifying.length ? "qualifying" : "moto1");
+setPhase(startPhase, { t: P.get("t") != null ? +P.get("t") : undefined, play: P.get("pause") ? false : undefined, live: !!LIVE, reel: LIVE && LIVE.info.phase === "next" ? false : undefined });
+if (LIVE) { setInterval(livePoll, 1000); document.addEventListener("visibilitychange", () => { if (!document.hidden) livePoll(); }); }
+else { checkLiveNow(); setInterval(checkLiveNow, 15000); }
+window.dispatchEvent(new CustomEvent("mx:event", { detail: { id: EV.id, live: !!LIVE } }));
 requestAnimationFrame((n) => { last = n; frame(n); $("loading").classList.add("gone"); });
-window.MX = { SND, prof, get t() { return t; }, reel, clipsFor, startReel, endReel, reelClip, seek, setPhase, setPlaying, setCam, setFollow, setSpeed, camera, scene, renderer, world, dir, MOTOS, EV, S, get ORDER() { return ORDER; }, gov, ao, KIT };
+window.MX = { LIVE, live, SND, prof, get t() { return t; }, reel, clipsFor, startReel, endReel, reelClip, seek, setPhase, setPlaying, setCam, setFollow, setSpeed, camera, scene, renderer, world, dir, MOTOS, EV, S, get ORDER() { return ORDER; }, gov, ao, KIT };

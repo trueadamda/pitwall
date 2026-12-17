@@ -1,6 +1,6 @@
 // PITWALL Motocross: the site around the replay viewer (the same model as the rally's site, rally/web/rally.js).
 // Top bar: the site's tabs (Motocross = the viewer, Results, Your bot, MX API, and the other PITWALL sites), the event
-// picker and your account. Results and Your bot open as modals over the viewer (#results, #standings, #bot).
+// picker and your account. Results, Your bot and My livery open as modals over the viewer (#results, #standings, #bot, #livery).
 // Two servers (window.* from /config.js):
 //   MX_API       the motocross server (motocross/server.py, SPEC section 18): events, standings, your bot. Empty = no
 //                server (local dev): events come from events/ and "Your bot" explains how to test at home.
@@ -8,7 +8,7 @@
 //                localStorage "pw_token", the same key the Grand Prix and the rally use.
 import * as C from "/js/ui/components.js";
 import { esc } from "/js/fmt.js";
-import { listEvents, loadEventJson } from "/js/event.js";
+import { listEvents, loadEventJson, liveInfo } from "/js/event.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const trim = (u) => String(u || "").replace(/\/$/, "");
@@ -56,7 +56,7 @@ const lines = (x) => (x == null ? [] : Array.isArray(x) ? x : String(x).split("\
 const PH = { qualifying: "Qualifying", moto1: "Moto 1", moto2: "Moto 2", test: "Test" };
 
 // ---------------------------------------------------------------- state
-const S = { user: null, my: null, events: null, current: new URLSearchParams(location.search).get("event") };
+const S = { user: null, my: null, events: null, current: new URLSearchParams(location.search).get("event"), live: false };
 window.__mxsite = S;
 
 // ---------------------------------------------------------------- top bar: site tabs
@@ -67,7 +67,7 @@ const NAV = [
 const nav = $("#nav");
 nav.innerHTML = NAV.map(([h, n, k]) => `<a href="${esc(h)}" data-nav="${k}"${k === "ext" ? ' rel="noopener"' : ""}>${esc(n)}${k === "ext" ? EXT : ""}</a>`).join("");
 function markNav() {
-  const k = location.hash.startsWith("#bot") ? "bot" : /^#(results|standings)/.test(location.hash) ? "results" : "live";
+  const k = location.hash.startsWith("#bot") ? "bot" : /^#(results|standings)/.test(location.hash) ? "results" : "live";   // #livery opens over the viewer
   nav.querySelectorAll("a").forEach((a) => { if (a.dataset.nav === k) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
 }
 nav.addEventListener("click", (e) => {
@@ -94,18 +94,27 @@ document.addEventListener("keydown", (e) => { if (e.target.closest && e.target.c
 const evpick = $("#evpick");
 async function paintPicker() {
   const list = S.events || (S.events = await listEvents());
-  if (!list.length) { evpick.innerHTML = ""; return; }
-  const cur = list.find((e) => e.id === S.current) || (S.current ? { id: S.current } : list[0]);
+  const lv = MX ? await liveInfo() : { active: false };
+  S.liveInfo = lv;
+  if (!list.length && !lv.active) { evpick.innerHTML = ""; return; }
+  const cur = S.live ? { id: S.current, track: S.liveTrack || "Live", live: true } : list.find((e) => e.id === S.current) || (S.current ? { id: S.current } : lv.active ? { id: lv.event, live: true, track: "Live" } : list[0]);
   const label = cur.track || cur.id;
-  evpick.innerHTML = `<button aria-haspopup="true" aria-expanded="false" title="Pick an event to watch"><span>${esc(label)}</span>${wx(cur.weather)}<span class="muted">${esc(when(cur.created))}</span>${C.icon.chevronD}</button>
-    <div class="menu__list glass" hidden role="menu">${list.slice(0, 30).map((e, i) => `<a role="menuitem" href="/?event=${encodeURIComponent(e.id)}"${e.id === cur.id ? ' aria-current="true"' : ""}>
-      <span>${esc(e.track || e.id)}${i === 0 ? ' <span class="faint">(latest)</span>' : ""}</span>${wx(e.weather)}
+  const livePill = '<span class="mxs-live"><i></i>LIVE</span>';
+  evpick.innerHTML = `<button aria-haspopup="true" aria-expanded="false" title="Pick an event to watch">${cur.live ? livePill : ""}<span>${esc(label)}</span>${cur.live ? "" : wx(cur.weather)}${cur.live ? "" : `<span class="muted">${esc(when(cur.created))}</span>`}${C.icon.chevronD}</button>
+    <div class="menu__list glass" hidden role="menu">${lv.active ? `<a role="menuitem" href="/"${cur.live ? ' aria-current="true"' : ""}><span>${livePill} Watch live</span><span></span><small>${esc(["Now: " + (lv.phase === "next" ? "next event soon" : lv.phase || "racing"), lv.event].filter(Boolean).join(", "))}</small></a>` : ""}${list.slice(0, 30).map((e, i) => `<a role="menuitem" href="/?event=${encodeURIComponent(e.id)}"${!cur.live && e.id === cur.id ? ' aria-current="true"' : ""}>
+      <span>${esc(e.track || e.id)}${i === 0 && !lv.active ? ' <span class="faint">(latest)</span>' : ""}</span>${wx(e.weather)}
       <small>${esc([when(e.created), e.winner ? "won by " + e.winner : "", e.id].filter(Boolean).join(", "))}</small></a>`).join("")}
       <hr><button role="menuitem" data-results>All results</button></div>`;
   const btn = $("button", evpick), menu = $(".menu__list", evpick);
   btn.addEventListener("click", () => { menu.hidden = !menu.hidden; btn.setAttribute("aria-expanded", String(!menu.hidden)); });
   $("[data-results]", menu).addEventListener("click", () => { menu.hidden = true; go("#results"); });
 }
+// the viewer says which event it opened (and whether it is the live one)
+addEventListener("mx:event", (e) => {
+  S.current = e.detail.id; S.live = !!e.detail.live; S.liveTrack = window.MX && window.MX.EV && window.MX.EV.track ? window.MX.EV.track.name : "";
+  paintPicker();
+});
+setInterval(() => { if (!document.hidden && !evpick.querySelector(".menu__list:not([hidden])")) paintPicker(); }, 20000);
 // the viewer keeps ?event= in the URL once it has loaded one
 addEventListener("popstate", () => { S.current = new URLSearchParams(location.search).get("event"); });
 
@@ -119,7 +128,7 @@ function paintAcct() {
   }
   acct.innerHTML = `<div class="menu"><button class="acct glass" data-a="menu" aria-haspopup="true" aria-expanded="false"><i style="background:${S.my?.entered ? MX_COLOR : "var(--text-2)"}"></i>${esc(S.user)}${C.icon.chevronD}</button>
     <div class="menu__list glass" hidden role="menu">
-      <button role="menuitem" data-a="bot">My motocross bot</button><button role="menuitem" data-a="results">Results</button><a role="menuitem" href="/docs/">MX API</a>
+      <button role="menuitem" data-a="bot">My motocross bot</button><button role="menuitem" data-a="livery">My livery</button><button role="menuitem" data-a="results">Results</button><a role="menuitem" href="/docs/">MX API</a>
       <hr><a role="menuitem" href="${esc(GP)}/">Grand Prix</a><a role="menuitem" href="${esc(RALLY)}/">Rally</a><hr><button role="menuitem" data-a="logout">Log out</button></div></div>`;
 }
 acct.addEventListener("click", async (e) => {
@@ -131,6 +140,7 @@ acct.addEventListener("click", async (e) => {
     case "signup": return openLogin(true);
     case "menu": list.hidden = !list.hidden; b.setAttribute("aria-expanded", String(!list.hidden)); return;
     case "bot": return go("#bot");
+    case "livery": return go("#livery");
     case "results": return go("#results");
     case "logout": await gp("/api/logout", {}).catch(() => {}); setToken(null); S.user = null; S.my = null; paintAcct(); return;
   }
@@ -377,6 +387,7 @@ python -I motocross/tools/serve.py 8793                   # then watch it here: 
 }
 
 async function openBot() {
+  await meReady;
   if (!MX || !ACCOUNTS) return openLocal();
   if (!S.user) return openLogin(false, openBot);
   let my;
@@ -392,7 +403,7 @@ async function openBot() {
     <div class="mxs-test" id="edtest" hidden></div>
     <pre class="ed__log" aria-label="Your bot's errors and print output"></pre>
     <p class="err" hidden></p>
-    <div class="modal__actions"><label class="btn btn--ghost">Upload .py<input type="file" accept=".py,text/x-python,text/plain" hidden></label><button class="btn btn--ghost" data-tpl>Load the starter script</button><button class="btn btn--ghost" data-stop hidden>Withdraw</button>
+    <div class="modal__actions"><label class="btn btn--ghost">Upload .py<input type="file" accept=".py,text/x-python,text/plain" hidden></label><button class="btn btn--ghost" data-tpl>Load the starter script</button><button class="btn btn--ghost" data-livery>Livery</button><button class="btn btn--ghost" data-stop hidden>Withdraw</button>
       <span class="mxs-grow"></span><button class="btn" data-close>Close</button><button class="btn" data-test>Test</button><button class="btn btn--team" data-deploy></button></div></div>`,
     { wide: true, label: "Your motocross bot" });
   const ed = $(".ed__code", m.el), gut = $(".ed__gutter", m.el), status = $(".ed__status", m.el), err = $(".err", m.el), logEl = $(".ed__log", m.el), testEl = $("#edtest", m.el);
@@ -445,6 +456,7 @@ async function openBot() {
   $("[data-deploy]", m.el).addEventListener("click", deploy);
   $("[data-test]", m.el).addEventListener("click", test);
   $("[data-close]", m.el).addEventListener("click", m.close);
+  $("[data-livery]", m.el).addEventListener("click", () => openLivery(true));   // on top of the editor, so the script is not lost
   $("[data-tpl]", m.el).addEventListener("click", async () => {
     if (ed.value.trim() && !confirm("Replace the script in the editor with the starter script?")) return;
     try { ed.value = await template(); sync(); } catch (e) { C.toastErr(e); }
@@ -497,13 +509,25 @@ async function template() {
   return typeof t === "string" ? t : t.code || t.template || t.script || STARTER;
 }
 
+// ---------------------------------------------------------------- livery (SPEC section 24): js/livery.js, loaded on demand
+let meReady = Promise.resolve();   // the first account lookup (so a #hash route on load does not ask a logged-in user to log in)
+async function openLivery(stacked = false) {
+  await meReady;
+  if (ACCOUNTS && MX && !S.user) return openLogin(false, () => openLivery(stacked));
+  try {
+    const L = await import("/js/livery.js");
+    await L.openLivery({ C, modal, mx, user: S.user, canSave: !!(MX && ACCOUNTS), stacked });
+  } catch (e) { C.toastErr(e); if (!stacked) clearHash(); }
+}
+
 // ---------------------------------------------------------------- hash routes
 function route() {
   const h = decodeURIComponent(location.hash);
   markNav();
-  if (!/^#(bot|results|standings)/.test(h)) return;
+  if (!/^#(bot|results|standings|livery)/.test(h)) return;
   closeModal();
   if (h === "#bot") openBot();
+  else if (h === "#livery") openLivery();
   else if (h === "#standings") openResults("standings");
   else if (h.startsWith("#results/")) openResults("events", h.slice(9));
   else openResults("events");
@@ -512,6 +536,6 @@ addEventListener("hashchange", route);
 
 // ---------------------------------------------------------------- boot
 paintAcct();
-refreshMe();
+meReady = refreshMe();
 paintPicker();
 route();

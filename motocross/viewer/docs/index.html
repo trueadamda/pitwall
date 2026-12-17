@@ -90,11 +90,11 @@ td:first-child code { color: var(--mx); }
   <a href="#physics">Riding physics</a><a href="#weather">Weather and tyres</a><a href="#cooling">Cooling and boil-over</a><a href="#mud">Mud, roost, goggles</a>
   <a href="#stamina">Stamina</a><a href="#crashes">Crashes and contact</a><a href="#pits">Mechanics area</a><a href="#penalties">Penalties</a>
   <b>Help</b>
-  <a href="#trouble">Troubleshooting your bot</a><a href="#telemetry">Telemetry in replays</a><a href="#local">Testing at home</a><a href="#http">HTTP API</a><a href="#faq">Common questions</a>
+  <a href="#trouble">Troubleshooting your bot</a><a href="#telemetry">Telemetry in replays</a><a href="#local">Testing at home</a><a href="#live">Watching live</a><a href="#livery">Livery</a><a href="#http">HTTP API</a><a href="#faq">Common questions</a>
 </nav>
 <main>
 <h1>Motocross <em>bots</em></h1>
-<p class="lede">Write a Python script that rides a 450 motocross bike. It qualifies alone, picks a starting gate, then races two motos of 30 minutes plus two laps
+<p class="lede">Write a Python script that rides a 450 motocross bike. It races a qualifying race (8 laps, everybody), picks a starting gate, then the top 11 race a 20-lap main race
 against the field on outdoor nationals full of jumps, berms, ruts and whoops, in sun, heat, mud and rain. The track wears in as everybody rides it.
 This page is everything you need: how to enter, how an event runs, and every control and sensor your bot gets.</p>
 
@@ -115,14 +115,12 @@ Then make it braver one thing at a time, and use <a href="#trouble">Troubleshoot
 (a generated outdoor national, 3.5 to 5 km a lap) and its own weather.</p>
 <table>
 <tr><th>Phase</th><th>What happens</th><th>Your bot</th></tr>
-<tr><td><b>Setup</b></td><td>Before qualifying.</td><td><code>setup(ctx)</code> with <code>ctx["phase"] == "qualifying"</code>: tyre, ECU map, suspension, radiator ... used for qualifying and Moto 1.</td></tr>
-<tr><td><b>Qualifying</b></td><td>Each rider alone on a fresh track, standing start, <b>2 laps</b>. The best lap counts.</td><td><code>drive(state)</code> with <code>state["phase"] == "qualifying"</code>.</td></tr>
-<tr><td><b>The cut</b></td><td>The <b>top 12</b> qualifiers race the motos. The rest are out of this event (no points).</td><td></td></tr>
-<tr><td><b>Gate pick</b></td><td>In qualifying order each rider picks one of 40 gates, 1 m apart, across the start funnel. Turn 1 is a left, so the inside gates are the ones with the highest <code>d</code>.</td><td><code>gate_pick(ctx)</code> returns a gate index.</td></tr>
-<tr><td><b>Moto 1</b></td><td><b>30:00 + 2 laps</b>: when the 30-minute clock (from the gate drop) runs out, the leader finishes the lap he is on, then 2 more. Everyone else finishes the next time they cross the line after the leader has.</td><td><code>drive(state)</code>, 20 times a second.</td></tr>
-<tr><td><b>Intermission</b></td><td>The track crew grooms the track (bumps x 0.6, ruts x 0.85). Fresh rear tyre, fuel refilled, engine cooled. Gate pick for Moto 2 is in Moto 1 finishing order.</td><td><code>setup(ctx)</code> again with <code>ctx["phase"] == "moto2"</code>, the Moto 1 results and the wear on the track: change the setup if you want.</td></tr>
-<tr><td><b>Moto 2</b></td><td>The same, on the worn track (the wear carries over after grooming).</td><td></td></tr>
-<tr><td><b>Points</b></td><td>AMA moto points: 25, 22, 20, 18, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1 for P1 to P20, in each moto. Overall = the sum; a tie goes to the better Moto 2 finish.</td><td>Season standings add up every event's points per player.</td></tr>
+<tr><td><b>Setup</b></td><td>Before the qualifying race.</td><td><code>setup(ctx)</code> with <code>ctx["phase"] == "qualifying"</code>: tyre, ECU map, suspension, radiator ... used for the qualifying race.</td></tr>
+<tr><td><b>Qualifying race</b></td><td>Every entrant (up to 24) races <b>8 laps</b> together from a random gate draw. They start on the start straight, a spur that forks off the loop and merges just before Turn 1 (<code>s</code> is at or beyond the loop length while a rider is on it). Finishing order (laps, then time) decides the cut.</td><td><code>drive(state)</code> with <code>state["phase"] == "qualifying"</code>.</td></tr>
+<tr><td><b>Break and gate pick</b></td><td>The <b>top 11</b> go on to the main race. In qualifying order each picks a gate. The broadcast shows highlights of the qualifying race while the field is prepared.</td><td><code>setup(ctx)</code> again with <code>ctx["phase"] == "main"</code>, the qualifying results and the wear and moisture; then <code>gate_pick(ctx)</code>.</td></tr>
+<tr><td><b>Main race</b></td><td><b>20 laps</b>, no clock. The white flag shows on the last lap and the chequered flag when the leader finishes.</td><td><code>drive(state)</code> with <code>state["phase"] == "main"</code>, 20 times a second.</td></tr>
+<tr><td><b>Podium</b></td><td>Results and points, then the next event starts on a new track and weather.</td><td></td></tr>
+<tr><td><b>Points</b></td><td>AMA points by main race position: 25, 22, 20, 18, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1 for P1 to P20. Season standings add up every event's points per player.</td><td></td></tr>
 </table>
 
 <h2 id="script">Your script</h2>
@@ -623,6 +621,19 @@ python -I motocross/tools/serve.py 8793                    <span class="c"># the
 A full-length event with the real schedule is <code>python -I motocross/run_event.py --track 7 --weather storm</code> (house bots only).</p>
 <div class="callout"><p>On the site, <b>Test</b> in Your bot runs one lap alone on the <b>next event's</b> track and weather, so it is the quickest check that a change works where it matters.</p></div>
 
+<h2 id="live">Watching live</h2>
+<p>The <a href="/">Motocross</a> tab is <b>live</b> whenever the server is running an event: qualifying race, break, main race and podium play in real time, a few seconds behind the live edge, and the next event
+(its track and weather) is previewed with a countdown. Drag the timeline back to watch an earlier moment: the badge changes from <b>LIVE</b> to <b>REPLAY</b> until you press <b>Jump to live</b>. Finished events stay
+available from the event picker and Results as normal replays. Without a server (local development) the site shows the newest local replay.</p>
+<p>Behind it: <code>GET /api/live</code> (event id, phase, sim time, frames per race, the next event), <code>GET /api/live/event</code> (the <code>event.json</code> header so far) and
+<code>GET /api/live/frames?race=&lt;id&gt;&amp;from=&lt;frame&gt;</code> (the Int16 frames appended since that frame, same layout as the replay file). In a v6 <code>event.json</code> the two races have ids <code>"qualifying"</code> and <code>"main"</code>,
+each with a <code>laps</code> count; the main race holds only its 11 riders (<code>rider_order</code> lists them in frame order). On the start spur <code>s &gt;= track.length</code> and <code>s</code>, <code>rs</code> have scale 4.</p>
+
+<h2 id="livery">Livery</h2>
+<p>Open <b>My livery</b> in the account menu (or <b>Livery</b> in Your bot): pick the primary, secondary and accent colours, the number plate colour, your number (1 to 999, unique: a number another rider has is refused),
+a pattern (solid, stripes, split, chevron, camo, fade) and the rider kit colours (jersey, pants, helmet, gloves). The preview shows the bike and rider in 3-D. <b>Save</b> sends <code>POST /api/livery</code>;
+<code>GET /api/livery</code> returns yours. The livery is copied to <code>riders[i].livery</code> of every event that follows and drawn on your bike, rider and number plates (events without one use <code>color</code> and <code>number</code>).</p>
+
 <h2 id="http">HTTP API</h2>
 <p>For scripts and tools. The motocross server's endpoints (CORS open). Authenticated calls take your Grand Prix login token as <code>Authorization: Bearer &lt;token&gt;</code>
 (get one with <code>POST /api/login {"user", "password"}</code> on the Grand Prix server).</p>
@@ -630,6 +641,8 @@ A full-length event with the real schedule is <code>python -I motocross/run_even
 <tr><th>Endpoint</th><th>What</th></tr>
 <tr><td><code>GET /api/events</code></td><td>Events, newest first: id, created, track, weather, winner.</td></tr>
 <tr><td><code>GET /api/events/&lt;id&gt;/&lt;file&gt;</code></td><td>A replay file: <code>event.json</code>, <code>moto1.bin</code>, <code>moto1_wear.bin</code> ...</td></tr>
+<tr><td><code>GET /api/live</code>, <code>GET /api/live/event</code>, <code>GET /api/live/frames?race=&amp;from=</code></td><td>The live event: status, event.json so far, frames since a frame (binary).</td></tr>
+<tr><td><code>GET /api/livery</code>, <code>POST /api/livery</code></td><td>Your livery: <code>{primary, secondary, accent, plate, number, pattern, kit: {jersey, pants, helmet, gloves}}</code>. The number must be 1 to 999 and not taken (409 otherwise).</td></tr>
 <tr><td><code>GET /api/standings</code></td><td>Season standings per player.</td></tr>
 <tr><td><code>GET /api/template</code></td><td>The starter script.</td></tr>
 <tr><td><code>GET /api/params</code></td><td>The physics constants.</td></tr>

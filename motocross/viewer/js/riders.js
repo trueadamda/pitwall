@@ -1,6 +1,8 @@
 // Bikes and riders. Uses viewer/bike/bikeModel.js (SPEC §4) when it exists; otherwise a procedural fallback kit
-// with the same interface: make({color, number, name}) -> { root, wheelFront, wheelRear, fork, setSuspension(f, r),
+// with the same interface: make({color, number, name, livery}) -> { root, wheelFront, wheelRear, fork, setSuspension(f, r),
 // setLean(x, y), setAirborne(b), setDown(b), lod } (+X forward, +Y up, ground contact at y = 0, wheelbase 1.48 m).
+// livery (SPEC §24) = { primary, secondary, accent, plate, number, pattern, kit: { jersey, pants, helmet, gloves } }: the fallback
+// kit uses the primary colour, the plate colour and the number (the bike kit in viewer/bike draws all of it).
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 
@@ -141,14 +143,15 @@ function fallbackKit() {
       [tube(V(1.5, 0.12, 0.95), V(1.6, 0.1, 0.5), 0.05), "team"], [tube(V(1.5, 0.12, 1.25), V(1.9, 0.1, 1.55), 0.05), "team"]];
     return P;
   }
-  function plateTex(number, color) {
+  function plateTex(number, color, plate = "#f4f4f4") {
     const c = document.createElement("canvas"); c.width = 128; c.height = 128; const g = c.getContext("2d");
-    g.fillStyle = "#f4f4f4"; g.fillRect(0, 0, 128, 128); g.fillStyle = color; g.fillRect(0, 0, 128, 14);
+    g.fillStyle = plate; g.fillRect(0, 0, 128, 128); g.fillStyle = color; g.fillRect(0, 0, 128, 14);
     g.fillStyle = "#111"; g.font = `900 ${String(number).length > 2 ? 62 : 82}px 'Titillium Web', Arial, sans-serif`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(String(number), 64, 72);
     const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
   }
 
-  function make({ color, number, name }) {
+  function make({ color, number, name, livery }) {
+    if (livery) { color = livery.primary || color; if (livery.number != null) number = livery.number; }
     const pantsCol = new THREE.Color(color).multiplyScalar(0.35).getHex();
     const sub = (P) => P.map(([g, c]) => [g, c === "pants" ? pantsCol : c]);
     const root = new THREE.Group(); root.name = "rig:" + name;
@@ -157,7 +160,7 @@ function fallbackKit() {
     const near = new THREE.Group(), chassis = new THREE.Group(); near.add(chassis);
     const mesh = (g, m, cast = true) => { const o = new THREE.Mesh(g, m); o.castShadow = cast; o.receiveShadow = true; return o; };
     chassis.add(mesh(bake(chassisPaint, color), paint), mesh(bake(chassisMatte, color), matte));
-    const plMat = new THREE.MeshStandardMaterial({ map: plateTex(number, color), roughness: 0.5 });
+    const plMat = new THREE.MeshStandardMaterial({ map: plateTex(number, color, livery && livery.plate), roughness: 0.5 });
     for (const s of [1, -1]) { const p = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 0.19), plMat); p.position.set(-0.47, 0.93, s * 0.183); p.rotation.y = s > 0 ? 0 : Math.PI; p.rotation.z = 0.05 * s; chassis.add(p); }
     // front: steering pivot at the head, tilted back by the rake; lowers slide along it; wheel at the bottom
     const steerTilt = new THREE.Group(); steerTilt.position.copy(HEAD); steerTilt.rotation.z = RAKE; chassis.add(steerTilt);
