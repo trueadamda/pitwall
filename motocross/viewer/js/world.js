@@ -84,21 +84,33 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0, pitLane 
   const M = 190, RES = 3;
   const X0 = B.x0 - M, Z0 = B.z0 - M, nx = Math.ceil((B.x1 + M - X0) / RES) + 1, nz = Math.ceil((B.z1 + M - Z0) / RES) + 1;
   const fd = new Float32Array(nx * nz).fill(1e9), fi = new Int32Array(nx * nz).fill(-1);
-  for (let i = 0; i < NS; i += 2) {
-    const px = T.x[i], pz = -T.y[i], R = T.width[i] / 2 + 70;
-    const ix0 = Math.max(0, Math.floor((px - R - X0) / RES)), ix1 = Math.min(nx - 1, Math.ceil((px + R - X0) / RES));
-    const iz0 = Math.max(0, Math.floor((pz - R - Z0) / RES)), iz1 = Math.min(nz - 1, Math.ceil((pz + R - Z0) / RES));
-    for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
-      const dx = X0 + ix * RES - px, dz = Z0 + iz * RES - pz, dd = dx * dx + dz * dz, c = iz * nx + ix;
-      if (dd < fd[c]) { fd[c] = dd; fi[c] = i; }
+  const SP = TG.spur, SPP = SP && SP.P;       // the start fork (SPEC §21): its profile includes the 16 m pad behind the gate
+  const fdS = SP ? new Float32Array(nx * nz).fill(1e9) : null, fiS = SP ? new Int32Array(nx * nz).fill(-1) : null;
+  const paintField = (P, n, FD, FI) => {
+    for (let i = 0; i < n; i += 2) {
+      const px = P.x[i], pz = -P.y[i], R = P.width[i] / 2 + 70;
+      const ix0 = Math.max(0, Math.floor((px - R - X0) / RES)), ix1 = Math.min(nx - 1, Math.ceil((px + R - X0) / RES));
+      const iz0 = Math.max(0, Math.floor((pz - R - Z0) / RES)), iz1 = Math.min(nz - 1, Math.ceil((pz + R - Z0) / RES));
+      for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
+        const dx = X0 + ix * RES - px, dz = Z0 + iz * RES - pz, dd = dx * dx + dz * dz, c = iz * nx + ix;
+        if (dd < FD[c]) { FD[c] = dd; FI[c] = i; }
+      }
     }
-  }
-  for (let c = 0; c < fd.length; c++) fd[c] = Math.sqrt(fd[c]);
+    for (let c = 0; c < FD.length; c++) FD[c] = Math.sqrt(FD[c]);
+  };
+  paintField(TG.loop, NS, fd, fi);
+  if (SP) paintField(SPP, SP.n, fdS, fiS);
+  // distance beyond the track's edge at a grid cell: the loop's or the spur's, whichever is nearer (sp: true when the spur is)
+  const edgeCell = (c) => {
+    const i = fi[c], k = SP ? fiS[c] : -1;
+    const eL = i < 0 ? 1e9 : fd[c] - T.width[i] / 2, eS = k < 0 ? 1e9 : fdS[c] - SPP.width[k] / 2;
+    return eS < eL ? { e: eS, i, k, sp: true } : { e: eL, i, k, sp: false };
+  };
   function edgeAt(x, z) {
     const ix = Math.round((x - X0) / RES), iz = Math.round((z - Z0) / RES);
     if (ix < 0 || iz < 0 || ix >= nx || iz >= nz) return { e: 1e9, i: -1 };
-    const c = iz * nx + ix, i = fi[c];
-    return i < 0 ? { e: 1e9, i } : { e: fd[c] - T.width[i] / 2, i };
+    const r = edgeCell(iz * nx + ix);
+    return r.e >= 1e9 ? { e: 1e9, i: r.i } : { e: r.e, i: r.i >= 0 ? r.i : 0, k: r.k, sp: r.sp };
   }
   out.edgeAt = edgeAt;
 
@@ -148,10 +160,10 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0, pitLane 
   // ---------------------------------------------------------------- terrain
   const H = new Float32Array(nx * nz), E = new Float32Array(nx * nz);
   for (let iz = 0; iz < nz; iz++) for (let ix = 0; ix < nx; ix++) {
-    const c = iz * nx + ix, x = X0 + ix * RES, z = Z0 + iz * RES, i = fi[c];
-    const e = i < 0 ? 1e9 : fd[c] - T.width[i] / 2;
+    const c = iz * nx + ix, x = X0 + ix * RES, z = Z0 + iz * RES, ec = edgeCell(c);
+    const e = ec.e;
     E[c] = e;
-    const bz = i < 0 ? farZ : TG.base[i];
+    const bz = e >= 1e9 ? farZ : ec.sp ? SPP.base[ec.k] : TG.base[ec.i];
     const wf = smooth(30, 170, e);
     let h = bz * (1 - wf) + farZ * wf;
     // spectator banks: the ground rises away from the track, rolling hills further out
@@ -279,19 +291,22 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0, pitLane 
 
   // ---------------------------------------------------------------- track mesh (ruts and bumps applied from the wear grid)
   const NB = T.wear_bins || 17, ROWS = T.wear_rows || Math.ceil(L);
-  // start pad (SPEC §14, §16): no wear there; rendered as concrete behind the gate and hardpack in front of it
+  // start pad (SPEC §14, §16): no wear there; rendered as concrete behind the gate and hardpack in front of it. With a start fork
+  // (SPEC §21) the pad is on the spur (below) and the loop has none.
   const sp = T.start_pad, padA = Array.isArray(sp) ? sp[0] : sp && typeof sp === "object" ? sp.start ?? sp.from ?? 0 : 0;
   const padB = Array.isArray(sp) ? sp[1] : sp && typeof sp === "object" ? sp.end ?? sp.to ?? 12 : 12;
   // how much wear shows at s: 0 on the pad (and 12 m behind it, where the bikes wait), fading in over 4 m after it
-  const padK = (s) => { const w = TG.wrap(s - padA); return 1 - smooth(-13, -11, w) * (1 - smooth(padB - padA, padB - padA + 4, w)); };
-  out.startPad = { from: padA, to: padB };
+  const padK = SP ? () => 1 : (s) => { const w = TG.wrap(s - padA); return 1 - smooth(-13, -11, w) * (1 - smooth(padB - padA, padB - padA + 4, w)); };
+  out.startPad = SP ? { from: gateDs - 9, to: gateDs, spur: true } : { from: padA, to: padB };
+  // on the spur: hardpack / concrete up to just past the gate
+  const spPad = (x) => 1 - smooth(gateDs + 1, gateDs + 12, x);
 
   const inner = []; for (let k = 0; k <= (NB - 1) * 2; k++) inner.push(-1 + k / (NB - 1));
-  const cols = [["side", -1, 3.2], ["shoulder", -1, 0.6], ...inner.map((u) => ["in", u, 0]), ["shoulder", 1, 0.6], ["side", 1, 3.2]];
-  const nc = cols.length;
-  const tPos = new Float32Array(NS * nc * 3), tCol = new Float32Array(NS * nc * 3), tUv = new Float32Array(NS * nc * 2);
-  const baseY = new Float32Array(NS * nc), baseC = new Float32Array(NS * nc * 3), wearRow = new Int32Array(NS * nc), wearBin = new Float32Array(NS * nc), wearK = new Float32Array(NS * nc);
-  const tWet = new Float32Array(NS * nc), tRut = new Float32Array(NS * nc), tPack = new Float32Array(NS * nc), tGrass = new Float32Array(NS * nc);
+  const cols = [["side", -1], ["mid", -1], ["shoulder", -1], ...inner.map((u) => ["in", u]), ["shoulder", 1], ["mid", 1], ["side", 1]];
+  const nc = cols.length, NSP = SP ? SP.n : 0, NG = NS + NSP, NV = NG * nc;
+  const tPos = new Float32Array(NV * 3), tCol = new Float32Array(NV * 3), tUv = new Float32Array(NV * 2);
+  const baseY = new Float32Array(NV), baseC = new Float32Array(NV * 3), wearRow = new Int32Array(NV).fill(-1), wearBin = new Float32Array(NV), wearK = new Float32Array(NV);
+  const tWet = new Float32Array(NV), tRut = new Float32Array(NV), tPack = new Float32Array(NV), tGrass = new Float32Array(NV);
   // jump faces (steep uphill), lips (crests after a face) and landings, from the profile itself
   const slope = new Float32Array(NS), lip = new Float32Array(NS);
   for (let i = 0; i < NS; i++) slope[i] = (T.z[(i + 1) % NS] - T.z[(i - 1 + NS) % NS]) / (2 * STEP);
@@ -306,40 +321,51 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0, pitLane 
   out.jumpFaces = [];
   for (let i = 1; i < NS; i++) if (slope[i] > 0.3 && slope[i - 1] <= 0.3) out.jumpFaces.push(i * STEP);
   {
-    const c = new THREE.Color();
-    for (let i = 0; i < NS; i++) {
-      const s = i * STEP, z = T.z[i], hw = T.width[i] / 2, k = T.kappa[i], h = T.heading[i];
+    const c = new THREE.Color(), cPad = new THREE.Color(1.05, 0.98, 0.9);
+    // one cross-section per sample of the loop (g < NS) and of the spur (g >= NS; flat, no wear)
+    for (let g = 0; g < NG; g++) {
+      const isSp = g >= NS, P = isSp ? SPP : TG.loop, i = isSp ? g - NS : g, step = P.step;
+      const xs = (i - (isSp ? SP.pre : 0)) * step;        // spur: metres from the gate line
+      const s = isSp ? xs : i * step, z = P.z[i], hw = P.width[i] / 2, h = P.heading[i];
       const nxv = -Math.sin(h), nyv = Math.cos(h);
-      const eL = z + TG.bermLift(TG.bermK[i], hw, hw), eR = z + TG.bermLift(TG.bermK[i], hw, -hw);
-      const pk = smooth(0.12, 0.45, slope[i]), lp = lip[i], land = smooth(0.15, 0.5, -slope[i]) * 0.6, pad = 1 - padK(s);
-      cols.forEach(([kind, sg, extra], j) => {
-        const d = kind === "in" ? sg * hw : sg * (hw + extra);
-        let y;
-        if (kind === "in") y = z + TG.bermLift(TG.bermK[i], hw, d);
-        else { const e = sg > 0 ? eL : eR; y = kind === "shoulder" ? e - 0.05 : Math.min(e, TG.base[i]) - 0.45; }
-        const v = i * nc + j, o = v * 3;
-        tPos[o] = T.x[i] + nxv * d; tPos[o + 1] = y; tPos[o + 2] = -(T.y[i] + nyv * d);
-        tUv[v * 2] = d; tUv[v * 2 + 1] = s;     // metres: the shader scales them
+      const sl = isSp ? 0 : slope[i], lp = isSp ? 0 : lip[i];
+      const pk = smooth(0.12, 0.45, sl), land = smooth(0.15, 0.5, -sl) * 0.6, pad = isSp ? spPad(xs) : 1 - padK(s);
+      const oc = { "-1": TG.outerCols(P, i, -1, hw), "1": TG.outerCols(P, i, 1, hw) };
+      const hSide = (sg) => { const b = P.bermK[i]; return b && sg * -Math.sign(b) > 0 ? Math.abs(P.bermH[i]) : 0; };
+      cols.forEach(([kind, sg], j) => {
+        let d, y;
+        if (kind === "in") { d = sg * hw; y = z + TG.liftI(P, i, hw, d); }
+        else { const o = oc[sg][kind === "shoulder" ? 0 : kind === "mid" ? 1 : 2]; d = sg * (hw + o[0]); y = o[1]; }
+        const v = g * nc + j, o = v * 3;
+        tPos[o] = P.x[i] + nxv * d; tPos[o + 1] = y; tPos[o + 2] = -(P.y[i] + nyv * d);
+        tUv[v * 2] = d; tUv[v * 2 + 1] = isSp ? 5000 + xs : s;     // metres: the shader scales them
         baseY[v] = y;
         const n = fbm(s * 0.06 + d * 0.2, d * 0.15, 3), n2 = fbm(s * 0.013, d * 0.05 + 3, 2);
+        const tb = smooth(0.1, 0.6, kind === "in" ? 0 : hSide(sg));   // the back of a berm is bare dirt
         if (kind === "in") {
-          const berm = TG.bermLift(TG.bermK[i], hw, d) > 0.05 ? 1.06 : 1;
+          const berm = TG.liftI(P, i, hw, d) > 0.05 ? 1.06 : 1;
           const edge = 1 - 0.12 * smooth(0.7, 1, Math.abs(sg));
           // loamy brown, a touch lighter where it's loose (lips), darker and packed on the faces and in the landings
           c.setRGB(0.98, 0.9, 0.82).multiplyScalar(berm * edge * (0.86 + 0.24 * n) * (0.92 + 0.16 * n2));
           c.multiplyScalar(1 - 0.16 * pk - 0.06 * land + 0.1 * lp);
-          if (pad > 0) c.lerp(new THREE.Color(1.05, 0.98, 0.9), pad * 0.7);
-          wearRow[v] = Math.floor(s) % ROWS; wearBin[v] = (sg + 1) / 2 * (NB - 1); wearK[v] = padK(s);
+          if (pad > 0) c.lerp(cPad, pad * 0.7);
+          if (!isSp) { wearRow[v] = Math.floor(s) % ROWS; wearBin[v] = (sg + 1) / 2 * (NB - 1); wearK[v] = padK(s); }
+          else tRut[v] = 0.2;
           tPack[v] = Math.max(pk, land * 0.6, pad) - lp * 0.6;
-        } else if (kind === "shoulder") { c.setRGB(0.88, 0.8, 0.7).multiplyScalar(0.9 + 0.2 * n); wearRow[v] = -1; tGrass[v] = 0.15; }
-        else { c.setRGB(0.95, 0.95, 0.9).multiplyScalar(0.85 + 0.3 * n); wearRow[v] = -1; tGrass[v] = 0.75 + 0.25 * n; }
+        } else if (kind === "shoulder") { c.setRGB(0.88, 0.8, 0.7).multiplyScalar(0.9 + 0.2 * n); tGrass[v] = 0.15 * (1 - tb); }
+        else if (kind === "mid") { c.setRGB(0.9, 0.84, 0.75).multiplyScalar(0.88 + 0.25 * n); tGrass[v] = (0.4 + 0.2 * n) * (1 - 0.75 * tb); }
+        else { c.setRGB(0.95, 0.95, 0.9).multiplyScalar(0.85 + 0.3 * n); tGrass[v] = (0.75 + 0.25 * n) * (1 - 0.5 * tb); }
         baseC[o] = c.r; baseC[o + 1] = c.g; baseC[o + 2] = c.b;
         tCol[o] = c.r; tCol[o + 1] = c.g; tCol[o + 2] = c.b;
       });
     }
   }
-  const tIdx = new Uint32Array(NS * (nc - 1) * 6);
-  { let q = 0; for (let i = 0; i < NS; i++) { const a = i * nc, b = ((i + 1) % NS) * nc; for (let j = 0; j < nc - 1; j++) { tIdx[q++] = a + j; tIdx[q++] = b + j; tIdx[q++] = a + j + 1; tIdx[q++] = a + j + 1; tIdx[q++] = b + j; tIdx[q++] = b + j + 1; } } }
+  const tIdx = new Uint32Array((NS + Math.max(0, NSP - 1)) * (nc - 1) * 6);
+  {
+    let q = 0;
+    const strip = (g0, n, closed) => { for (let i = 0; i < (closed ? n : n - 1); i++) { const a = (g0 + i) * nc, b = (g0 + (i + 1) % n) * nc; for (let j = 0; j < nc - 1; j++) { tIdx[q++] = a + j; tIdx[q++] = b + j; tIdx[q++] = a + j + 1; tIdx[q++] = a + j + 1; tIdx[q++] = b + j; tIdx[q++] = b + j + 1; } } };
+    strip(0, NS, true); if (SP) strip(NS, NSP, false);
+  }
   const tGeo = new THREE.BufferGeometry();
   tGeo.setAttribute("position", new THREE.BufferAttribute(tPos, 3));
   tGeo.setAttribute("color", new THREE.BufferAttribute(tCol, 3));
@@ -417,13 +443,18 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0, pitLane 
   scene.add(trackMesh);
   out.trackMesh = trackMesh;
   {
-    const STR = 2, pc = [-1, -0.5, 0, 0.5, 1], rows = Math.ceil(NS / STR), pos = new Float32Array(rows * pc.length * 3), idx = [];
-    for (let rr = 0; rr < rows; rr++) {
-      const i = Math.min(NS - 1, rr * STR), z = T.z[i], hw = T.width[i] / 2, k = T.kappa[i], h = T.heading[i], nxv = -Math.sin(h), nyv = Math.cos(h);
-      pc.forEach((u, j) => { const d = u * hw, o = (rr * pc.length + j) * 3; pos[o] = T.x[i] + nxv * d; pos[o + 1] = z + TG.bermLift(TG.bermK[i], hw, d) - 0.2; pos[o + 2] = -(T.y[i] + nyv * d); });
-    }
-    for (let rr = 0; rr < rows; rr++) { const a = rr * pc.length, b = ((rr + 1) % rows) * pc.length; for (let j = 0; j < pc.length - 1; j++) idx.push(a + j, b + j, a + j + 1, a + j + 1, b + j, b + j + 1); }
-    const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(pos, 3)); g.setIndex(idx);
+    // a coarse copy of the track surface that casts the shadow (the real mesh only receives), loop and spur
+    const pc = [-1, -0.5, 0, 0.5, 1], pos = [], idx = [];
+    const add = (P, n, closed, STR) => {
+      const rows = Math.ceil(n / STR), base0 = pos.length / 3;
+      for (let rr = 0; rr < rows; rr++) {
+        const i = Math.min(n - 1, rr * STR), z = P.z[i], hw = P.width[i] / 2, h = P.heading[i], nxv = -Math.sin(h), nyv = Math.cos(h);
+        pc.forEach((u) => { const d = u * hw; pos.push(P.x[i] + nxv * d, z + TG.liftI(P, i, hw, d) - 0.2, -(P.y[i] + nyv * d)); });
+      }
+      for (let rr = 0; rr < (closed ? rows : rows - 1); rr++) { const a0 = base0 + rr * pc.length, b0 = base0 + ((rr + 1) % rows) * pc.length; for (let j = 0; j < pc.length - 1; j++) idx.push(a0 + j, b0 + j, a0 + j + 1, a0 + j + 1, b0 + j, b0 + j + 1); }
+    };
+    add(TG.loop, NS, true, 2); if (SP) add(SPP, SP.n, false, 2);
+    const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx);
     const proxy = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })); proxy.castShadow = true; proxy.receiveShadow = false;
     proxy.visible = false; proxy.matrixAutoUpdate = false; scene.add(proxy); out.trackShadowProxy = proxy; out.shadowOnly.push(proxy);
   }
@@ -456,7 +487,7 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0, pitLane 
       tRut[v] = rut / 0.38 + bump * 0.5;
       tWet[v] = hasM ? Math.min(1, lerpW(Mo, row, b) * (1 - fr) + lerpW(Mo, row2, b) * fr + rut * 0.8) : 0;
     }
-    if (hasM) { for (let v = 0; v < NS * nc; v++) if (wearRow[v] < 0) tWet[v] = mMean * 0.85; }
+    if (hasM) { for (let v = 0; v < NV; v++) if (wearRow[v] < 0) tWet[v] = mMean * 0.85; }
     else tWet.fill(0);
     groundU.uWetG.value = mMean;
     tGeo.attributes.aWet.needsUpdate = true; tGeo.attributes.aRut.needsUpdate = true;
@@ -464,12 +495,13 @@ export function buildWorld({ renderer, scene, TG, riders, gateDs = 1.0, pitLane 
     tGeo.computeVertexNormals();
   };
   out.wearHeight = (s, d) => {   // how much the wear lowers/raises the surface under (s, d), for posing the wheels
+    if (TG.onSpur(s)) return 0;   // the start straight has no wear
     const hw = TG.hwAt(s), row = Math.floor(TG.mod(s)) % ROWS, b = Math.round((Math.max(-1, Math.min(1, d / hw)) + 1) / 2 * (NB - 1));
     return (-wearState.rut[row * NB + b] * 0.9 + wearState.bump[row * NB + b] * 0.06) * rowPad[row];
   };
 
   // ---------------------------------------------------------------- everything built on and around the track
-  const ctx = { renderer, scene, TG, r, LOW, edgeAt, heightAt, flats, pitExtra, PL, paddock, riders, farZ, gateDs, slope, lip, padA, padB, out, MID, R0, hillH, X0, Z0, nx, nz, RES };
+  const ctx = { renderer, scene, TG, SP, spPad, r, LOW, edgeAt, heightAt, flats, pitExtra, PL, paddock, riders, farZ, gateDs, slope, lip, padA, padB, out, MID, R0, hillH, X0, Z0, nx, nz, RES };
   const start = buildStart(ctx);
   out.dropGates = start.dropGates;
   const furn = buildFurniture(ctx);

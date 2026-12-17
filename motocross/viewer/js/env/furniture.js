@@ -15,7 +15,7 @@ export function buildFurniture(ctx) {
   const { L, STEP, NS } = TG;
   const inFlat = (p, pad = 4) => flats.some((f) => Math.hypot(p.x - f.x, p.z - f.z) < f.r + pad);
   const inPitZone = (s, sg, pad = 2) => PL && sg === PL.sg && s > PL.entry - pad && s < PL.exit + pad;
-  const gateZone = (s) => { const w = TG.wrap(s - (ctx.gateDs || 1)); return w > -11 && w < 1.5; };
+  const gateZone = (s) => { if (ctx.SP) return false; const w = TG.wrap(s - (ctx.gateDs || 1)); return w > -11 && w < 1.5; };
   const res = { tvSpots: [], crowd: 0 };
 
   // ---------------------------------------------------------------- jump faces -> hay-bale zones
@@ -41,18 +41,40 @@ export function buildFurniture(ctx) {
     });
     if (bales.length) scene.add(instancedTiles(new THREE.BoxGeometry(1.1, 0.36, 0.48), new THREE.MeshStandardMaterial({ map: straw, roughness: 0.95 }), bales, { pitch: true }));
 
-    // ------------------------------------------------------------ tuff blocks along both edges (white plastic, dirty)
-    const blocks = [];
-    // continuous through the turns, spaced on the straights
-    const inTurn = (s) => Math.abs(TG.kAt(s)) > 0.012 || Math.abs(TG.kAt(s - 10)) > 0.012 || Math.abs(TG.kAt(s + 8)) > 0.012;
-    for (let s = 0; s < L; s += inTurn(s) ? 1.3 : 3.1) for (const sg of [-1, 1]) {
-      if (inPitZone(s, sg, 0.5) || gateZone(s) || inBale(s)) continue;
-      if (r() < 0.03) continue;
-      const hw = TG.hwAt(s), y = TG.zAt(s) + TG.bermLift(TG.bermAt(s), hw, sg * hw) + 0.15;
-      const v = 0.78 + r() * 0.2, dirt = r();
-      const c = r() < 0.06 ? new THREE.Color(0.95, 0.75, 0.12) : new THREE.Color(v, v * 0.97, v * 0.92).lerp(new THREE.Color(0.45, 0.33, 0.22), dirt * dirt * 0.45);
-      blocks.push({ p: TG.worldAt(s, sg * (hw + 0.3), y), yaw: TG.headingAt(s) + (r() - 0.5) * 0.07, roll: (r() - 0.5) * 0.06, c });
+    // ------------------------------------------------------------ tuff blocks along both edges (white plastic, dirty), continuous,
+    // a second row behind the lip on berm outsides, and stakes with banner tape just behind them (SPEC §22)
+    const blocks = [], stakes = [], tape = { pos: [], col: [], idx: [] };
+    const SPc = ctx.SP, Ls = SPc ? SPc.length : 0, Lx = L;
+    let mergeSide = 1;
+    if (SPc) { const q = TG.worldAt(SPc.merge_s, 0), p0 = TG.spurWorld(0, 0), h = TG.headingAt(SPc.merge_s); mergeSide = Math.sign(-Math.sin(h) * (p0.x - q.x) + Math.cos(h) * (-(p0.z - q.z))) || 1; }
+    const nearMerge = (s, sg) => SPc && sg === mergeSide && TG.wrap(s - SPc.merge_s) > -34 && TG.wrap(s - SPc.merge_s) < 10;
+    const last = {}, tcount = {};
+    const cBase = new THREE.Color(), cDirt = new THREE.Color(0.45, 0.33, 0.22), cTapeA = new THREE.Color(0.95, 0.95, 0.9), cTapeB = new THREE.Color(0.88, 0.16, 0.16);
+    const edgePoint = (s, sg, key) => {
+      const hw = TG.hwAt(s), b = TG.bermAt(s), H = Math.abs(TG.bermHAt(s)), berm = b && sg * -Math.sign(b) > 0 && H > 0.5;
+      const rows = berm ? [0.3, 0.85] : [0.3];
+      for (const off of rows) {
+        const y = TG.groundAt(s, sg * (hw + off)) + 0.15;
+        const v = 0.78 + r() * 0.2, dirt = r();
+        const c = r() < 0.05 ? new THREE.Color(0.95, 0.75, 0.12) : cBase.setRGB(v, v * 0.97, v * 0.92).clone().lerp(cDirt, dirt * dirt * 0.45);
+        blocks.push({ p: TG.worldAt(s, sg * (hw + off), y), yaw: TG.headingAt(s) + (r() - 0.5) * 0.07, roll: (r() - 0.5) * 0.06, c });
+      }
+      // stakes and tape
+      const dT = hw + (berm ? 1.15 : 0.75), yT = TG.groundAt(s, sg * dT);
+      const n = (tcount[key] = (tcount[key] || 0) + 1);
+      if (n % 4 === 1) stakes.push({ p: TG.worldAt(s, sg * dT, yT), yaw: TG.headingAt(s), s: 1 });
+      const o = tape.pos.length / 3, col = Math.floor(n / 6) % 2 ? cTapeA : cTapeB;
+      const p1 = TG.worldAt(s, sg * dT, yT + 0.78), p2 = TG.worldAt(s, sg * dT, yT + 0.95);
+      tape.pos.push(p1.x, p1.y, p1.z, p2.x, p2.y, p2.z); tape.col.push(col.r, col.g, col.b, col.r, col.g, col.b);
+      if (last[key] != null) { const q = last[key]; tape.idx.push(q, q + 1, o, o, q + 1, o + 1); }
+      last[key] = o;
+    };
+    for (let s = 0; s < Lx; s += 1.25) for (const sg of [-1, 1]) {
+      const key = "L" + sg;
+      if (inPitZone(s, sg, 0.5) || (!SPc && gateZone(s)) || inBale(s) || nearMerge(s, sg)) { last[key] = null; continue; }
+      edgePoint(s, sg, key);
     }
+    if (SPc) for (let x = (ctx.gateDs || 1) + 0.5; x < Ls - 9; x += 1.25) for (const sg of [-1, 1]) edgePoint(L + x, sg, "S" + sg);
     // a block with rounded long edges: a rounded-rectangle profile extruded 1.2 m (~50 triangles)
     const prof = new THREE.Shape(), W2 = 0.2, H2 = 0.19, R = 0.07;
     prof.moveTo(-W2 + R, -H2); prof.lineTo(W2 - R, -H2); prof.quadraticCurveTo(W2, -H2, W2, -H2 + R); prof.lineTo(W2, H2 - R); prof.quadraticCurveTo(W2, H2, W2 - R, H2);
@@ -60,6 +82,13 @@ export function buildFurniture(ctx) {
     const tb = new THREE.ExtrudeGeometry(prof, { depth: 1.2, bevelEnabled: false, curveSegments: 2 }).translate(0, 0, -0.6).rotateY(Math.PI / 2);
     tb.deleteAttribute("uv"); tb.computeVertexNormals();
     scene.add(instancedTiles(tb, new THREE.MeshStandardMaterial({ roughness: 0.62, metalness: 0 }), blocks, { pitch: true }));
+    if (stakes.length) scene.add(instancedTiles(new THREE.BoxGeometry(0.05, 1.2, 0.05).translate(0, 0.55, 0), new THREE.MeshStandardMaterial({ color: 0xe8e8e0, roughness: 0.7 }), stakes, { cast: false }));
+    if (tape.idx.length) {
+      const tg = new THREE.BufferGeometry();
+      tg.setAttribute("position", new THREE.Float32BufferAttribute(tape.pos, 3)); tg.setAttribute("color", new THREE.Float32BufferAttribute(tape.col, 3));
+      tg.setIndex(tape.idx); tg.computeVertexNormals();
+      const tm = new THREE.Mesh(tg, new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.6 })); tm.frustumCulled = false; scene.add(tm);
+    }
   }
 
   // ---------------------------------------------------------------- fencing: banner panels on posts (one mesh, an atlas)

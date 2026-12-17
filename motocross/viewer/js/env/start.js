@@ -25,17 +25,21 @@ export function trussGeo(len, w = 0.42) {
 }
 
 export function buildStart(ctx) {
-  const { renderer, scene, TG, gateDs: s0, heightAt, r, out, PL } = ctx;
-  const h = TG.headingAt(s0), y0 = TG.zAt(s0);
+  const { renderer, scene, TG, SP, gateDs: s0, heightAt, r, out, PL } = ctx;
+  // the gate stands on the start fork's own straight (x = metres from the gate line, SPEC §21), else on the loop at s = gateDs
+  const G = SP ? { w: (x, d, up) => TG.spurWorld(x, d, up), h: (x) => TG.spurHeading(x), z: (x) => TG.spurZ(x), hw: (x) => TG.spurHw(x) }
+    : { w: (x, d, up) => TG.worldAt(x, d, up), h: (x) => TG.headingAt(x), z: (x) => TG.zAt(x), hw: (x) => TG.hwAt(x) };
+  const h = G.h(s0), y0 = G.z(s0), GHW = G.hw(s0), NGATE = Math.max(4, Math.min(40, Math.floor(GHW * 2 - 0.4)));   // plates that fit
+  const gd = (k) => (NGATE / 2 - 0.5) - k;
   const C = pbr("concrete");
   const yawQ = (yaw) => new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
   const flatQ = (yaw) => new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0)).premultiply(yawQ(yaw));
 
   // ---------------------------------------------------------------- concrete pad behind the gate, following the track
   {
-    const sA = s0 - 9, sB = s0 - 0.12, HW = 21.6, ns = 10, nd = 12, pos = [], uv = [], idx = [];
+    const sA = s0 - 9, sB = s0 - 0.12, HW = Math.min(21.6, GHW + 0.4), ns = 10, nd = 12, pos = [], uv = [], idx = [];
     for (let i = 0; i <= ns; i++) for (let j = 0; j <= nd; j++) {
-      const s = sA + (sB - sA) * i / ns, d = -HW + 2 * HW * j / nd, p = TG.worldAt(s, d, TG.zAt(s) + 0.05);
+      const s = sA + (sB - sA) * i / ns, d = -HW + 2 * HW * j / nd, p = G.w(s, d, G.z(s) + 0.05);
       pos.push(p.x, p.y, p.z); uv.push(d / 2.5, s / 2.5);
     }
     for (let i = 0; i < ns; i++) for (let j = 0; j < nd; j++) { const a = i * (nd + 1) + j, b = a + nd + 1; idx.push(a, b, a + 1, a + 1, b, b + 1); }
@@ -43,7 +47,7 @@ export function buildStart(ctx) {
     const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx); g.computeVertexNormals();
     const m = new THREE.MeshStandardMaterial({ map: C.map, normalMap: C.normalMap, roughnessMap: C.arm, color: new THREE.Color(1.5, 1.47, 1.4), roughness: 1, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
     const pad = new THREE.Mesh(g, m); pad.receiveShadow = true; scene.add(pad);
-    const lip = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.16, HW * 2), m); lip.position.copy(TG.worldAt(sB - 0.05, 0, TG.zAt(sB) - 0.02)); lip.rotation.y = h; lip.receiveShadow = true; scene.add(lip);
+    const lip = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.16, HW * 2), m); lip.position.copy(G.w(sB - 0.05, 0, G.z(sB) - 0.02)); lip.rotation.y = h; lip.receiveShadow = true; scene.add(lip);
     // white lane lines between the gates, painted on the pad
     const numTex = canvasTex(renderer, 2048, 96, (c, w, hh) => {
       // lane lines only: painted digits read as a garbled strip from the low TV / gate cameras
@@ -52,7 +56,7 @@ export function buildStart(ctx) {
     }, { repeat: false });
     const nums = new THREE.Mesh(new THREE.PlaneGeometry(40, 1.5), new THREE.MeshStandardMaterial({ map: numTex, transparent: true, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
     // +x of the strip = gate 1 side: gate k sits at d = 19.5 - k
-    nums.quaternion.copy(flatQ(h - Math.PI / 2)); nums.position.copy(TG.worldAt(s0 - 3.2, 0, TG.zAt(s0 - 3.2) + 0.07)); nums.receiveShadow = true; scene.add(nums);
+    nums.quaternion.copy(flatQ(h - Math.PI / 2)); nums.position.copy(G.w(s0 - 3.2, 0, G.z(s0 - 3.2) + 0.07)); nums.receiveShadow = true; scene.add(nums);
   }
 
   // ---------------------------------------------------------------- the gate: 40 grated steel plates (instanced), hinged at the front
@@ -65,8 +69,8 @@ export function buildStart(ctx) {
   const plateMat = new THREE.MeshStandardMaterial({ map: grate, alphaTest: 0.5, side: THREE.DoubleSide, metalness: 0.55, roughness: 0.45 });
   const plateGeo = new THREE.PlaneGeometry(0.94, 0.52).rotateY(Math.PI / 2).translate(0, 0.26, 0);
   const pivots = [];
-  for (let g = 0; g < 40; g++) { const d = 19.5 - g; pivots.push(TG.worldAt(s0, d, y0 + 0.03)); }
-  const plates = new THREE.InstancedMesh(plateGeo, plateMat, 40); plates.castShadow = true; plates.receiveShadow = true;
+  for (let g = 0; g < NGATE; g++) pivots.push(G.w(s0, gd(g), y0 + 0.03));
+  const plates = new THREE.InstancedMesh(plateGeo, plateMat, NGATE); plates.castShadow = true; plates.receiveShadow = true;
   const pm = new THREE.Matrix4(), pq = new THREE.Quaternion(), pe = new THREE.Euler(0, 0, 0, "YZX"), one = new THREE.Vector3(1, 1, 1);
   const setGate = (a) => { pe.set(0, h, -a * a * 1.45, "YZX"); pq.setFromEuler(pe); pivots.forEach((p, i) => plates.setMatrixAt(i, pm.compose(p, pq, one))); plates.instanceMatrix.needsUpdate = true; };
   setGate(0); plates.computeBoundingSphere(); plates.boundingSphere.radius += 2; scene.add(plates);
@@ -75,15 +79,15 @@ export function buildStart(ctx) {
   // the mechanism: a low steel beam behind the plates along the whole gate, hinge posts, end frames
   {
     const steel = new THREE.MeshStandardMaterial({ color: 0x8e979f, metalness: 0.7, roughness: 0.38 });
-    const parts = [new THREE.BoxGeometry(0.34, 0.22, 41.2).translate(-0.3, 0.11, 0)];
-    for (let k = 0; k <= 40; k++) parts.push(new THREE.BoxGeometry(0.12, 0.3, 0.06).translate(-0.12, 0.15, 19.5 - k + 0.5));
-    for (const z of [-20.9, 20.9]) parts.push(new THREE.BoxGeometry(0.6, 1.1, 0.2).translate(-0.3, 0.55, z));
+    const parts = [new THREE.BoxGeometry(0.34, 0.22, NGATE + 1.2).translate(-0.3, 0.11, 0)];
+    for (let k = 0; k <= NGATE; k++) parts.push(new THREE.BoxGeometry(0.12, 0.3, 0.06).translate(-0.12, 0.15, gd(k) + 0.5));
+    for (const z of [-NGATE / 2 - 0.9, NGATE / 2 + 0.9]) parts.push(new THREE.BoxGeometry(0.6, 1.1, 0.2).translate(-0.3, 0.55, z));
     const mech = new THREE.Mesh(mergeGeometries(parts), steel);
-    mech.position.copy(TG.worldAt(s0, 0, y0)); mech.rotation.y = h; mech.castShadow = true; mech.receiveShadow = true; scene.add(mech);
+    mech.position.copy(G.w(s0, 0, y0)); mech.rotation.y = h; mech.castShadow = true; mech.receiveShadow = true; scene.add(mech);
   }
   // the starter's stand at the inside end of the gate, with the 30-second board
   {
-    const side = 1, d = side * 23.2, p = TG.worldAt(s0 - 1.5, d), gy = Math.max(heightAt(p.x, p.z), y0 - 0.5);
+    const side = 1, d = side * (NGATE / 2 + 3.2), p = G.w(s0 - 1.5, d), gy = Math.max(heightAt(p.x, p.z), y0 - 0.5);
     const st = new THREE.Mesh(mergeGeometries([colored(new THREE.BoxGeometry(1.6, 1.2, 1.6).translate(0, 0.6, 0), 0x3a4049), colored(new THREE.BoxGeometry(1.7, 0.08, 1.7).translate(0, 1.24, 0), 0x9aa3ad)]),
       new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.3 }));
     st.position.set(p.x, gy, p.z); st.rotation.y = h; st.castShadow = true; scene.add(st);
@@ -95,7 +99,7 @@ export function buildStart(ctx) {
   }
 
   // ---------------------------------------------------------------- finish: chequered line, gantry with banner, timing tower
-  const gS = 14, gh = TG.headingAt(gS), ghw = TG.hwAt(gS) + 2.6, gy = TG.zAt(gS);
+  const gS = SP ? 0.5 : 14, gh = TG.headingAt(gS), ghw = TG.hwAt(gS) + 2.6, gy = TG.zAt(gS);
   {
     const checker = canvasTex(renderer, 512, 32, (g) => { for (let x = 0; x < 64; x++) for (let y = 0; y < 4; y++) { g.fillStyle = (x + y) % 2 ? "#151515" : "#f4f4f4"; g.fillRect(x * 8, y * 8, 8, 8); } }, { repeat: false });
     const hw0 = TG.hwAt(gS);
