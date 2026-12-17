@@ -345,3 +345,72 @@ HTTP API (CORS open; `/mx/api/<x>` alias of `/api/<x>`):
 bike and rider with these per part (engine, clutch, rear tyre, front tyre/brake, forks, shock, rider body, radiator,
 goggles) so a player can see why the bike doesn't do what the bot asked (e.g. throttle 1.0 but wheelspin, lean asked
 40 deg but roll still 15 deg because lean has inertia, front brake 1.0 but grip-limited).
+
+---
+
+# v6: live loop, qualifying race + main race, narrow tracks with a start fork, track edges, high berms, dust, livery
+
+## 20. Event format (replaces §1/§13's qualifying + two motos)
+
+- **Qualifying race**: every entrant (default 24) races **8 laps** from a random gate draw. Phase name `"qualifying"`
+  (bots' `setup(ctx)` / `state.phase`). Results by finishing order (laps, then time).
+- **Main race**: the **top 11** of the qualifying race pick gates in that order and race **20 laps**. Phase `"main"`.
+  `setup(ctx)` is called again before it with `ctx["phase"] == "main"`, the qualifying results and the wear/moisture
+  (same keys as the old moto-2 context). Points: AMA scale by main-race position.
+- Replay: `event.json.motos` holds two races with ids `"qualifying"` and `"main"` (same per-race format as before:
+  file, frames, fields, scale, events, results, wear...). `event.json.format = "v6"`; `qualifying` (list) is the
+  qualifying race's classification with `qualified: true/false`.
+- `run_event.py --qual-laps 8 --main-laps 20 --grid 11 --entries 24`; `--minutes` is gone for v6 events (laps decide).
+  `--short` (or small lap counts) for tests.
+
+## 21. The start fork (sim/track.py + sim/moto.py)
+
+Like a real motocross track, the starting gate sits on its own **start straight that forks off the main loop**: riders
+leave the gate, run the start straight (~150–260 m), and merge into the loop at the merge point (just before Turn 1).
+After that they only ever ride the loop; the start straight is unused (the pit lane / mechanics area is elsewhere).
+
+- `Track.length` = loop length; loop `s` runs 0..length with the **finish line at loop s = 0**.
+- `Track.spur` = {"length": Ls, "merge_s": s_m, "x","y","z","heading","width","kappa": arrays sampled every STEP from
+  the gate (index 0) to the merge (last sample)}; geometry() includes it (subsampled like the rest).
+- A rider on the spur has **s = length + x** where x = metres from the gate (so `s >= track.length` ⇔ on the spur).
+  At x ≥ Ls the rider continues on the loop at s = merge_s. Laps count when crossing loop s = 0 (the first lap is
+  the "holeshot lap": gate → merge → finish line).
+- Bots: while on the spur `me.s` is a *virtual* loop position (merge_s − distance left to the merge, so feature/turn
+  lookups by s keep working), `me.on_spur` is true and `me.spur_x` = metres from the gate; `ahead` is the real spur
+  look-ahead, continuing onto the loop from the merge point.
+- Replays use the same convention for `s` / `rs` (viewer: s ≥ length ⇒ on the spur). Frame field scale for `s`, `rs` is
+  now **4** (max 8191 m; the old ×10 overflowed past 3276 m).
+- `pit_lane` {entry, box, exit, side, offset} is on the loop, alongside the finish straight.
+
+## 22. Track size, edges and berms
+
+- Narrow, real-motocross widths: ~7–10 m on straights, ~9–13 m in turns (start straight ~ 30–40 m wide at the gate,
+  narrowing to ~10 m at the merge). Laps ~2.5–4 km. More contact and passing fights by design.
+- **Edges have consequences**: the track is lined with tuff blocks / stakes and banner tape. The outer 0.6 m of the
+  track is loose (grip −25 %, "marbles"). Running past the edge: at > 6 m/s into the blocks at an angle → crash
+  "HIT THE TUFF BLOCKS"; otherwise the bike is slowed hard (≈ 35 % of speed lost, a slide added) and bounced back in.
+  Going over the top of a berm (beyond its lip) at > 10 m/s heading out → "OVER THE BERM" crash. Crashes need a real
+  mistake (heading out at an angle: blocks > 0.25 rad at > 7 m/s); a glancing touch costs 20 % of the speed (35 % at an
+  angle) plus a slide, and riding along the blocks keeps dragging (~4 m/s²). Event kind `edge` when it happens fast.
+- **Berms are high**: banks 35–55° (bowl berms up to 60°), band 3–5 m wide and up to ~2.5 m tall at the lip, so
+  they support much higher cornering speed; the physics uses each turn's bank (`bank_s`) as before plus
+  `berm_h` (lip height) per sample.
+
+## 23. Dust
+
+Dry ground (moisture < 0.3) makes dust: every rider at speed on the ground raises dust into a dust field on the wear
+grid rows (density 0..1 per 1 m row, drifting slowly with the wind and settling in a few seconds; more in heat).
+Riding in dust reduces vision: `me.dust` (0..1 at the rider's head), the look-ahead is noisier and its visible range
+shrinks (`mx3` bots get `None` beyond it, like dirty goggles), and goggles get dirtier. `state.dust_ahead` (100 floats, one per
+metre, aligned with `ahead`) gives the dust density ahead. Riders also see `me.dust`. Replay frame field `dust` (scale 1000) = dust density at the rider; the viewer draws dust from it.
+
+## 24. Live (server + viewer) and livery
+
+- The motocross server runs events **live in real time**, back to back: qualifying race → main race → podium →
+  next event on a new track/weather. Viewers watch live: `GET /api/live` → {event id, phase, sim time, frames
+  available, track header}; `GET /api/live/frames?race=<id>&from=<frame>` → binary frames appended since then (same
+  Int16 layout), `GET /api/live/event` → the event.json header so far (riders, track, gates, events so far).
+  Finished events stay available as replays.
+- **Livery**: each player sets their rider's look (like the Grand Prix livery editor): primary/secondary/accent
+  colours, number (1–999, unique), plate colour, a pattern, rider kit colours. `GET/POST /api/livery`; applied to
+  `riders[i].livery` in event.json and drawn by the viewer.

@@ -97,11 +97,11 @@ FIELDS = ["s", "d", "z", "pitch", "roll", "yaw", "susp_f", "rpm", "tire",
           "coolant", "mud", "stamina", "goggles", "clog", "rain",
           "rs", "rd", "rz", "rstate", "rpitch", "rroll", "ryaw",
           "clutch", "fbrake", "rbrake", "lean_x", "lean_y", "stance", "pump", "slip", "grip", "lat", "trim",
-          "want_lean", "lim"]
-SCALE = [10, 100, 100, 1000, 1000, 1000, 1000, 0.1, 1000, 100, 1, 1, 1000, 1000, 1000, 1000, 1, 100,
+          "want_lean", "lim", "dust"]
+SCALE = [4, 100, 100, 1000, 1000, 1000, 1000, 0.1, 1000, 100, 1, 1, 1000, 1000, 1000, 1000, 1, 100,
          10, 10, 1000, 1000, 1000, 1000,
-         10, 100, 100, 1, 1000, 1000, 1000,
-         1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1, 1000, 1]
+         4, 100, 100, 1, 1000, 1000, 1000,
+         1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1, 1000, 1, 1000]
 AMA = [25, 22, 20, 18, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
 
 
@@ -198,7 +198,85 @@ class Course:
         self.dirty = set()
         tp = getattr(track, "pit_lane", None) or {}
         self.pit_lane = dict(PIT_LANE, **{k: tp[k] for k in ("entry", "box", "exit", "side", "offset") if k in tp})
+        # dust: density 0..1 per 1 m row of the loop, raised by bikes on dry ground, settling in a few seconds
+        self.dust = [0.0] * self.wn
+        self.zero_row = [0.0] * NL
         self._build_ahead()
+        self._add_spur(getattr(track, "spur", None))
+
+    def _add_spur(self, sp):
+        """The start straight that forks off the loop (SPEC 21): its samples are appended after the loop's, so a rider on
+        it (s >= L, x = s - L metres from the gate) uses the same arrays through ix(s)."""
+        self.n_loop = self.n
+        self.Ls, self.merge_s, self.ns = 0.0, 0.0, 0
+        self.spur_ahead = []
+        if not sp or not len(sp.get("z", [])):
+            return
+        z = [float(x) for x in sp["z"]]
+        ns = len(z)
+        self.ns, self.Ls, self.merge_s = ns, float(sp.get("length", (ns - 1) / 4.0)), float(sp["merge_s"])
+        kap = [float(x) for x in sp.get("kappa", [0.0] * ns)]
+        wid = [float(x) for x in sp["width"]]
+        for m in range(ns):
+            slp = ((z[m + 1] - z[m]) * 4.0) if m + 1 < ns else (self.z[int(self.merge_s * 4) % self.n_loop] - z[m]) * 4.0
+            g = math.atan(slp)
+            self.z.append(z[m]); self.sl.append(slp); self.gam.append(g); self.cg.append(math.cos(g)); self.sg.append(math.sin(g))
+            self.k.append(kap[m]); self.hw.append(wid[m] / 2.0)
+            self.berm_out.append(0.0); self.berm_in.append(wid[m] / 2.0); self.berm_bank.append(0.0); self.whoop.append(False)
+        # the bots' look-ahead from each metre of the spur: the spur, then the loop from the merge point
+        empty3 = [0.0, 0.0, 0.0]
+        for j in range(int(self.Ls) + 1):
+            lst = []
+            for k in range(100):
+                x = j + k
+                if x < self.Ls:
+                    m = min(ns - 1, int(x * 4))
+                    lst.append({"ds": float(k), "s": round(self.prog(self.L + x), 2), "z": round(z[m], 3),
+                                "slope": round(self.sl[self.n_loop + m], 4), "curvature": kap[m],
+                                "width": round(wid[m], 2), "berm": 0.0, "rut": empty3, "rough": empty3,
+                                "moisture": empty3})
+                else:
+                    row = int(self.merge_s + (x - self.Ls)) % self.wn
+                    src = self.ahead[row][0]
+                    q = dict(src)
+                    q["ds"] = float(k)
+                    lst.append(q)
+            self.spur_ahead.append(lst)
+
+    # ---------------------------------------------------------------- spur-aware positions
+    def on_spur(self, s):
+        return s >= self.L
+
+    def ix(self, s):
+        """Sample index for a position on the loop (0 <= s < L) or the spur (s >= L)."""
+        if s < self.L:
+            return int(s * 4.0) % self.n_loop
+        m = int((s - self.L) * 4.0)
+        return self.n_loop + (m if m < self.ns else self.ns - 1)
+
+    def prog(self, s):
+        """Progress coordinate on the loop: the spur maps onto the stretch just before the merge point."""
+        if s < self.L:
+            return s
+        return (self.merge_s - self.Ls + (s - self.L)) % self.L
+
+    def gap(self, a, b):
+        """How far b is ahead of a along the track (m, -L/2..L/2), spur included."""
+        L = self.L
+        return (self.prog(b) - self.prog(a) + L / 2) % L - L / 2
+
+    def row(self, s):
+        """Wear/dust row of a loop position; None on the spur (the spur doesn't wear)."""
+        return None if s >= self.L else int(s) % self.wn
+
+    def move(self, s, ds):
+        """s moved by ds along the track (no lap counting): the spur runs into the loop at the merge point."""
+        if s >= self.L:
+            x = s - self.L + ds
+            if x >= self.Ls:
+                return (self.merge_s + (x - self.Ls)) % self.L
+            return self.L + max(0.0, x)
+        return (s + ds) % self.L
 
     def _build_ahead(self):
         """For each 1 m row: the next 100 samples (dicts shared between calls; rut/rough lists update in place)."""
@@ -224,14 +302,23 @@ class Course:
 
     # ---------------------------------------------------------------- lookups
     def idx(self, s):
-        return int(s * 4.0) % self.n
+        return self.ix(s)
 
     def height(self, s):
+        if s >= self.L and self.ns:
+            f = (s - self.L) * 4.0
+            m = int(f)
+            if m >= self.ns - 1:
+                return self.z[self.n_loop + self.ns - 1]
+            u = f - m
+            a = self.n_loop + m
+            return self.z[a] * (1 - u) + self.z[a + 1] * u
+        n = self.n_loop if hasattr(self, "n_loop") else self.n
         f = (s % self.L) * 4.0
         i = int(f)
         u = f - i
-        i %= self.n
-        return self.z[i] * (1 - u) + self.z[(i + 1) % self.n] * u
+        i %= n
+        return self.z[i] * (1 - u) + self.z[(i + 1) % n] * u
 
     def wbin(self, d, hw):
         x = d / hw
@@ -377,6 +464,7 @@ class Rider:
         self.susp_fv = self.susp_rv = self.agf = self.agr = self.wpitch = self.wpitch_v = 0.0
         self.vgf = self.vgr = None
         self.want_lean, self.lat_ratio = 0.0, 0.0
+        self.on_edge, self.dust_here = False, 0.0
         self.crash_state, self.bike_air, self.state_t, self.lie_t = None, False, 0.0, 0.0
         self.rs, self.rd, self.rz = s0, d0, 0.0
         self.rpitch = self.rroll = self.ryaw = 0.0
@@ -403,8 +491,13 @@ class Race:
             for j, lst in enumerate(course.ahead):
                 for k, smp in enumerate(lst):
                     smp["moisture"] = lanes[(j + k) % wn]
+            for lst in course.spur_ahead:
+                for smp in lst:
+                    smp["moisture"] = lanes[int(smp["s"]) % wn]
             course.ahead_wx = weather
         self.heat_wx = weather.ambient > 30
+        self._dust_rows = set()
+        course.dust[:] = [0.0] * course.wn
         self.rain_timeline, self.yellow = [], []          # yellow: [s_down, until_t]
         self.wx_info = weather.info(phase, 0.0, clock)
         self.rain_prev = weather.rain_at(phase, 0.0, clock)
@@ -421,6 +514,9 @@ class Race:
         self.order_cache = list(riders)
         self.pos = {id(r): i + 1 for i, r in enumerate(riders)}
         for r in riders:
+            if course.ns and r.s < 2.0 and not r.lap and not r.dist:     # a standing start: from the gate on the start fork
+                r.s = course.L + r.s
+                r.rs = r.s
             r.z = course.height(r.s)
             r.lap_start = gate_at
 
@@ -453,7 +549,7 @@ class Race:
         """The rider leaves the bike: both become bodies (track coords, velocities along s, d, z)."""
         c = self.c
         rng = r.rng
-        i = int(r.s * 4.0) % c.n
+        i = c.ix(r.s)
         if r.air:
             bvs, bvz = r.vx, r.vz
         else:
@@ -513,12 +609,12 @@ class Race:
                 r.bvs *= k
                 r.bvd *= k
             # downhill: gravity pulls a sliding bike along the slope
-            i = int(r.s * 4.0) % c.n
+            i = c.ix(r.s)
             r.bvs -= G * c.sg[i] * 0.4 * dt if sp > 0.2 else 0.0
             r.z = gz
-        r.s = (r.s + r.bvs * dt) % L
+        r.s = c.move(r.s, r.bvs * dt)
         r.d += r.bvd * dt
-        hw = c.hw[int(r.s * 4.0) % c.n]
+        hw = c.hw[c.ix(r.s)]
         if abs(r.d) > hw + 2.5:         # into the fence / tuff blocks
             r.d = math.copysign(hw + 2.5, r.d)
             r.bvd = 0.0
@@ -532,7 +628,7 @@ class Race:
         if not r.bike_air:
             r.bpitch_rate *= max(0.0, 1 - 3.0 * dt)
             r.byaw_rate *= max(0.0, 1 - 2.0 * dt)
-            gam = c.gam[int(r.s * 4.0) % c.n]
+            gam = c.gam[c.ix(r.s)]
             if abs(r.bpitch_rate) < 0.5:
                 r.pitch += (gam - r.pitch) * min(1.0, 4 * dt)
         # ---- the rider
@@ -567,9 +663,9 @@ class Race:
                 if sp < 0.3:
                     r.crash_state, r.state_t = "lying", 0.0
                     r.rvs = r.rvd = 0.0
-            r.rs = (r.rs + r.rvs * dt) % L
+            r.rs = c.move(r.rs, r.rvs * dt)
             r.rd += r.rvd * dt
-            rhw = c.hw[int(r.rs * 4.0) % c.n]
+            rhw = c.hw[c.ix(r.rs)]
             if abs(r.rd) > rhw + 3.0:
                 r.rd = math.copysign(rhw + 3.0, r.rd)
                 r.rvd = 0.0
@@ -583,7 +679,7 @@ class Race:
                 r.crash_state, r.state_t = "walking", 0.0
                 r.rpitch, r.rroll = 0.0, 0.0
         elif st == "walking":
-            ds = (r.s - r.rs + L / 2) % L - L / 2
+            ds = c.gap(r.rs, r.s)
             dd = r.d - r.rd
             dist = math.hypot(ds, dd)
             if dist < 0.8 and not r.bike_air and abs(r.bvs) + abs(r.bvd) < 0.5:
@@ -591,14 +687,14 @@ class Race:
             else:
                 step = min(dist, WALK_V * (1 - 0.4 * r.fatigue) * dt)
                 if dist > 1e-6:
-                    r.rs = (r.rs + ds / dist * step) % L
+                    r.rs = c.move(r.rs, ds / dist * step)
                     r.rd += dd / dist * step
                     r.ryaw = math.atan2(dd, ds)
             r.rz = c.height(r.rs)
         elif st == "lifting":
             r.rz = rgz
             r.roll += (0.0 - r.roll) * min(1.0, 2.5 * dt)
-            r.pitch += (c.gam[int(r.s * 4.0) % c.n] - r.pitch) * min(1.0, 3 * dt)
+            r.pitch += (c.gam[c.ix(r.s)] - r.pitch) * min(1.0, 3 * dt)
             if r.state_t > LIFT_T:
                 r.crash_state, r.state_t = "remounting", 0.0
                 r.roll = 0.0
@@ -614,7 +710,7 @@ class Race:
         elif st == "lying":
             est = max(0.0, r.lie_t - r.state_t) + 2.0 + LIFT_T + REMOUNT_T
         elif st == "walking":
-            est = abs((r.s - r.rs + L / 2) % L - L / 2) / WALK_V + LIFT_T + REMOUNT_T
+            est = abs(c.gap(r.rs, r.s)) / WALK_V + LIFT_T + REMOUNT_T
         elif st == "lifting":
             est = LIFT_T - r.state_t + REMOUNT_T
         else:
@@ -629,7 +725,7 @@ class Race:
     def in_yellow(self, s):
         L = self.c.L
         for s0, until, *_ in self.yellow:
-            ds = (s - s0 + L / 2) % L - L / 2
+            ds = self.c.gap(s0, s)
             if -YELLOW_BEFORE <= ds <= YELLOW_AFTER:
                 return s0
         return None
@@ -658,7 +754,8 @@ class Race:
         c = self.c
         i = c.idx(r.s)
         ground = c.z[i]
-        me = dict(name=r.name, s=r.s, d=r.d, lap=r.lap, position=self.pos[id(r)], speed=r.v,
+        on_spur = r.s >= c.L
+        me = dict(name=r.name, s=c.prog(r.s), on_spur=on_spur, spur_x=(r.s - c.L) if on_spur else None, d=r.d, lap=r.lap, position=self.pos[id(r)], speed=r.v,
                   vx=r.vx if r.air else r.v * c.cg[i], vz=r.vz if r.air else r.v * c.sg[i],
                   slip_ratio=r.slip, pitch=r.pitch, roll=r.roll, yaw=r.psi + r.whip,
                   pitch_rate=r.pitch_rate, roll_rate=r.roll_rate, yaw_rate=r.whip_rate,
@@ -674,18 +771,24 @@ class Race:
                   stamina_max=r.stamina_max, damage=dict(bent_bars=round(r.bent, 3), radiator_leak=r.leak),
                   penalty_owed=r.penalty, in_pit=r.pit_state is not None, dnf=r.dnf, ecu_trim_mode=r.trim,
                   tire_compound=r.compound, roost=round(r.roost, 3), surface_grip=round(r.grip_f, 3),
-                  crash_state=r.crash_state)
-        ahead = c.ahead[int(r.s) % c.wn]
-        if r.dirt > 0.05 or r.vis_range < 100:
+                  crash_state=r.crash_state, dust=round(r.dust_here, 3))
+        if r.s >= c.L:
+            ahead = c.spur_ahead[min(len(c.spur_ahead) - 1, int(r.s - c.L))]
+        else:
+            ahead = c.ahead[int(r.s) % c.wn]
+        if r.dirt > 0.05 or r.vis_range < 100 or r.dust_here > 0.05:
             ahead = self._blurred(r, ahead)
-        return dict(t=round(self.t, 3), go=self.t >= self.gate_at, phase=self.phase, me=me,
+        row0 = int(c.prog(r.s)) % c.wn
+        D = c.dust
+        dust_ahead = D[row0:row0 + 100] if row0 + 100 <= c.wn else D[row0:] + D[:row0 + 100 - c.wn]
+        return dict(t=round(self.t, 3), go=self.t >= self.gate_at, phase=self.phase, me=me, dust_ahead=dust_ahead,
                     ahead=ahead, riders=near, race=self.race_info(r), mem=r.mem,
                     params=PARAMS, weather=self.wx_info, pit_lane=self.c.pit_lane)
 
     def _blurred(self, r, ahead):
         """Dirty goggles: noisy terrain and a blind far end."""
-        dirt = r.dirt
-        n_vis = max(5, int((1.0 - dirt) * r.vis_range)) if r.api3 else 100
+        dirt = max(r.dirt, 0.8 * r.dust_here)
+        n_vis = max(5, int((1.0 - r.dirt) * (1.0 - 0.7 * r.dust_here) * r.vis_range)) if r.api3 else 100
         if dirt <= 0.05:
             return ahead[:n_vis] + [None] * (100 - n_vis)
         g = r.rng.gauss
@@ -712,7 +815,7 @@ class Race:
             self.leader = ldr
         # who is near whom: one sorted sweep
         live = [r for r in self.riders if r.finished is None and not r.dnf] if self.mode != "qual" else []
-        live.sort(key=lambda r: r.s)
+        live.sort(key=lambda r: c.prog(r.s))
         n = len(live)
         near_of = {}
         for a, r in enumerate(live):
@@ -723,7 +826,7 @@ class Race:
                         o = live[(a + step * m) % n]
                         if o is r:
                             break
-                        ds = (o.s - r.s + L / 2) % L - L / 2
+                        ds = c.gap(r.s, o.s)
                         if ds * step < 0 or abs(ds) > 80:
                             break
                         if o.pit_state is not None:
@@ -731,7 +834,7 @@ class Race:
                         item = dict(name=o.name, ds=round(ds, 2), d=round(o.d, 2), speed=round(o.v, 2),
                                     airborne=o.air, down=o.down > 0, _r=o)
                         if o.down > 0:
-                            rds = (o.rs - r.s + L / 2) % L - L / 2
+                            rds = c.gap(r.s, o.rs)
                             item["bodies"] = [dict(kind="bike", ds=round(ds, 2), d=round(o.d, 2)),
                                               dict(kind="rider", ds=round(rds, 2), d=round(o.rd, 2),
                                                    state=o.crash_state)]
@@ -865,7 +968,7 @@ class Race:
         """Stance, pump and the bike's ride height (stiffness from setup, preload and the mud's weight)."""
         tau = 0.12 if r.stamina >= 0.3 else 0.12 + 0.5 * (0.3 - r.stamina) / 0.3
         if r.stance_cmd is None:     # auto: stand on rough ground, in whoops and in the air
-            want = 1.0 if (r.air or r.rough_here > 0.08 or self.c.whoop[int(r.s * 4.0) % self.c.n]) else 0.0
+            want = 1.0 if (r.air or r.rough_here > 0.08 or self.c.whoop[self.c.ix(r.s)]) else 0.0
         else:
             want = r.stance_cmd
         a = min(1.0, dt / tau)
@@ -892,7 +995,7 @@ class Race:
         r.heat = r.coolant / r.boil
         if r.coolant_level <= 0.0 and not r.dnf:
             r.dnf, r.v, r.air = True, 0.0, False
-            hw = self.c.hw[int(r.s * 4.0) % self.c.n]
+            hw = self.c.hw[self.c.ix(r.s)]
             r.d = math.copysign(hw + 2.0, r.d or -1.0)
             r.z = self.c.height(r.s)
             r.roll = 0.0
@@ -910,7 +1013,8 @@ class Race:
             r.clog = min(1.0, r.clog + (0.0004 * wet * r.v / 15.0 + 0.01 * ro * (0.05 + wet)) * r.clog_gain * dt)
         rain = self.wx.rain
         dust = 0.006 * ro if m < 0.2 else 0.0
-        r.dirt = min(1.0, r.dirt + (0.004 * rain + 0.03 * ro * wet + dust + 0.0015 * wet * r.v / 15.0) * dt)
+        r.dirt = min(1.0, r.dirt + (0.004 * rain + 0.03 * ro * wet + dust + 0.0015 * wet * r.v / 15.0
+                                    + 0.006 * r.dust_here) * dt)
 
     def _stamina(self, r, dt, amb):
         st, pu, rough = r.stance, r.pump, r.rough_here
@@ -942,7 +1046,7 @@ class Race:
 
     def _pit(self, r, dt):
         c = self.c
-        hw = c.hw[int(r.s * 4.0) % c.n]
+        hw = c.hw[c.ix(r.s)]
         target_d = -(hw + 3.5)
         r.d += (target_d - r.d) * min(1.0, 3.0 * dt)
         r.air, r.pitch_rate = False, 0.0
@@ -971,7 +1075,7 @@ class Race:
                 self.event("pit_out", r, "%s rejoins" % r.name, lap=r.lap + 1)
         self._advance(r, r.v, dt)
         r.z = c.height(r.s)
-        r.pitch = c.gam[int(r.s * 4.0) % c.n]
+        r.pitch = c.gam[c.ix(r.s)]
 
     def _pit_service(self, r):
         req = r.pit_setup or {}
@@ -1012,7 +1116,7 @@ class Race:
         i = c.idx(r.s)
         if abs(c.sl[i]) > 0.12:     # marshals push the bike off a jump face to the next flattish ground
             for step in range(1, 160):
-                j = (i + step) % c.n
+                j = (i + step) % c.n_loop if r.s < c.L else i
                 if abs(c.sl[j]) < 0.08:
                     r.s = (j + 0.5) / 4.0 + r.rng.uniform(0.0, 6.0)
                     i = c.idx(r.s)
@@ -1041,12 +1145,15 @@ class Race:
 
     def _advance(self, r, vh, dt, count=True):
         c = self.c
-        i = int(r.s * 4.0) % c.n
+        i = c.ix(r.s)
         k = c.k[i]
         sdot = vh * math.cos(r.psi) / max(0.3, 1 - k * r.d)
         r.d += vh * math.sin(r.psi) * dt
-        r.s += sdot * dt
         r.dist += sdot * dt
+        if r.s >= c.L:                      # on the start straight: it runs into the loop at the merge point
+            r.s = c.move(r.s, sdot * dt)
+            return sdot
+        r.s += sdot * dt
         if r.s >= c.L:
             r.s -= c.L
             if count:
@@ -1167,14 +1274,17 @@ class Race:
     def _ground(self, r, dt):
         c = self.c
         cc = r.c
-        i = int(r.s * 4.0) % c.n
+        i = c.ix(r.s)
         gamma, k, hw = c.gam[i], c.k[i], c.hw[i]
         slope = c.sl[i]
-        row = int(r.s) % c.wn
+        row = c.row(r.s)
+        spur = row is None
+        if spur:
+            row = int(c.merge_s) % c.wn
         b = c.wbin(r.d, hw)
-        R = c.rut[row]
+        R = c.zero_row if spur else c.rut[row]
         rut = R[b]
-        rough = c.bump[row][b]
+        rough = 0.0 if spur else c.bump[row][b]
         r.rut_here, r.rough_here = rut, rough
         moist = float(self.wx.m[row, b])
         r.moist_here = moist
@@ -1191,6 +1301,8 @@ class Race:
         r.drive_f = g_drive / g_lat
         if r.fatigue > 0.5:
             mu *= 1 - 0.06 * (r.fatigue - 0.5)
+        if abs(r.d) > hw - 0.6:           # marbles: the loose stuff thrown to the edge of the track
+            mu *= 0.75
         # ---- steering: lean target from the bars (counter-steer) and the body; direct steer at low speed
         cs = clamp((v - CS_V0) / CS_SPAN, 0.0, 1.0)
         face = slope > 0.15
@@ -1324,8 +1436,9 @@ class Race:
         tf = (0.28 + 0.35 * a_brk / G - 0.12 * a_drv / G) * soft
         tr_ = (0.30 + 0.28 * a_drv / G - 0.08 * a_brk / G) * soft
         hb = 0.74
-        vgf = (c.height(r.s + hb + 0.25) - c.height(r.s + hb - 0.25)) * 2.0 * v
-        vgr = (c.height(r.s - hb + 0.25) - c.height(r.s - hb - 0.25)) * 2.0 * v
+        mv = c.move
+        vgf = (c.height(mv(r.s, hb + 0.25)) - c.height(mv(r.s, hb - 0.25))) * 2.0 * v
+        vgr = (c.height(mv(r.s, -hb + 0.25)) - c.height(mv(r.s, -hb - 0.25))) * 2.0 * v
         agf = (vgf - r.vgf) / dt if r.vgf is not None else 0.0
         agr = (vgr - r.vgr) / dt if r.vgr is not None else 0.0
         r.vgf, r.vgr = vgf, vgr
@@ -1394,7 +1507,7 @@ class Race:
         else:
             r.z = zt
             # chassis pitch from where the two wheels are, the suspension and a wheelie that comes up and down
-            geo = math.atan2(c.height(r.s + 0.74) - c.height(r.s - 0.74), 1.48)
+            geo = math.atan2(c.height(c.move(r.s, 0.74)) - c.height(c.move(r.s, -0.74)), 1.48)
             chassis = (r.susp_r - r.susp_f) * SUSP_TRAVEL / 1.48
             wt = 0.22 if r.wheelie else 0.0
             r.wpitch_v += (60.0 * (wt - r.wpitch) - 10.0 * r.wpitch_v) * dt
@@ -1452,7 +1565,7 @@ class Race:
 
     def _land(self, r):
         c = self.c
-        i = int(r.s * 4.0) % c.n
+        i = c.ix(r.s)
         stiff = r.stiff
         gl = c.gam[i] if not c.whoop[i] else math.atan(c.sl[i] * (0.12 + 0.2 * stiff))
         cg, sg = math.cos(gl), math.sin(gl)
@@ -1510,17 +1623,35 @@ class Race:
 
     def _edges(self, r):
         c = self.c
-        hw = c.hw[int(r.s * 4.0) % c.n]
-        if abs(r.d) > hw:
-            outward = r.psi * (1 if r.d > 0 else -1)
-            if r.v > 9 and outward > 0.35 and not r.air:
-                r.d = math.copysign(hw - 0.3, r.d)
-                self.crash(r, "OFF THE TRACK")
-            else:   # along the edge: the bike is pushed back in and scrubs speed in the loose stuff
-                r.d = math.copysign(hw - 0.05, r.d)
-                r.psi = -math.copysign(0.03, r.d)
-                r.v = max(0.0, r.v - (1.0 + 4.0 * max(0.0, outward)) * 0.02 * 5)
-                r.vx = max(0.0, r.vx - 0.1)
+        i = c.ix(r.s)
+        hw = c.hw[i]
+        if abs(r.d) <= hw:
+            r.on_edge = False
+            return
+        if r.air:                       # flying over the tape: it's the landing out there that counts
+            return
+        sgn = 1.0 if r.d > 0 else -1.0
+        outward = r.psi * sgn
+        berm = c.k[i] and c.berm_out[i] * sgn > 0      # the outside of a turn: over the top of the berm
+        if berm and r.v > 10 and outward > 0.12:
+            r.d = sgn * (hw + 0.8)
+            self.crash(r, "OVER THE BERM")
+            return
+        if r.v > 7 and outward > 0.25:
+            r.d = sgn * (hw + 0.4)
+            self.crash(r, "HIT THE TUFF BLOCKS")
+            return
+        # glancing the blocks / stakes: a big hit to the speed the first time, then they keep dragging the bike
+        if not r.on_edge:
+            r.v *= 0.8 if outward < 0.05 else 0.65
+            r.slide += 0.2
+            r.on_edge = True
+            if self.mode != "qual" and r.v > 9:
+                self.event("edge", r, "%s clips the tuff blocks" % r.name, s=round(r.s, 1))
+        else:
+            r.v = max(0.0, r.v - 0.08)
+        r.d = sgn * (hw - 0.1)
+        r.psi = -sgn * 0.06
 
     def _contacts(self):
         """Riders are bodies: ~1.9 m x 0.8 m on the track plane. Riding bikes bump and push; hitting a fallen bike or
@@ -1528,13 +1659,14 @@ class Race:
         L = self.c.L
         live = [r for r in self.riders if r.finished is None and not r.dnf and r.pit_state is None]
         riding = [r for r in live if r.down <= 0]
-        riding.sort(key=lambda r: r.s)
+        prog = self.c.prog
+        riding.sort(key=lambda r: prog(r.s))
         n = len(riding)
         for a in range(n):
             A = riding[a]
             for m in range(1, n):
                 B = riding[(a + m) % n]
-                ds = B.s - A.s
+                ds = prog(B.s) - prog(A.s)
                 if ds < 0:
                     ds += L
                 if ds > 2.0:
@@ -1612,7 +1744,7 @@ class Race:
                 for what, s0, d0, ln, wd in (("bike", D.s, D.d, 1.0, 0.55), ("rider", D.rs, D.rd, 0.55, 0.55)):
                     if what == "rider" and D.crash_state in ("remounting",):
                         continue
-                    ds = (s0 - A.s + L / 2) % L - L / 2
+                    ds = self.c.gap(A.s, s0)
                     if ds < -0.4 or ds > 1.5:
                         continue
                     dd = d0 - A.d
@@ -1640,19 +1772,51 @@ class Race:
                     break
 
     # ---------------------------------------------------------------- wear (10 Hz)
+    def dust_tick(self, dt=0.1):
+        """Bikes on dry ground raise dust behind them; it settles in a few seconds (slower in the heat). The dust a rider
+        rides into (just ahead of his own roost) cuts his vision."""
+        c = self.c
+        wn, D = c.wn, c.dust
+        heat = 1.6 if self.heat_wx else 1.0
+        act = self._dust_rows
+        for r in self.riders:
+            if r.down > 0 or r.finished is not None or r.dnf or r.pit_state is not None or r.s >= c.L or r.air:
+                continue
+            row = int(r.s) % wn
+            r.dust_here = max(D[row], D[(row + 1) % wn], D[(row + 2) % wn])
+            m = r.moist_here
+            if r.v > 4 and m < 0.3:
+                amt = 0.013 * r.v * (0.3 - m) / 0.3 * heat * (1.0 + 2.0 * r.slip)
+                for back, w in ((1, 1.0), (2, 0.8), (3, 0.5)):
+                    q = (row - back) % wn
+                    x = D[q] + amt * w
+                    D[q] = 1.0 if x > 1.0 else x
+                    act.add(q)
+        keep = 0.965 ** (1.0 / heat)          # per 0.1 s: half gone in ~2 s (~3 s in the heat)
+        dead = []
+        for q in act:
+            x = D[q] * keep
+            if x < 0.002:
+                x = 0.0
+                dead.append(q)
+            D[q] = x
+        for q in dead:
+            act.discard(q)
+
     def wear_tick(self):
+        self.dust_tick()
         c = self.c
         wn = c.wn
         for r in self.riders:
-            if r.w_n == 0 or r.down > 0 or r.finished is not None or r.dnf or r.pit_state is not None:
-                r.w_n, r.w_rut, r.w_bump, r.w_row = 0, 0.0, 0.0, int(r.s) % wn
+            if r.w_n == 0 or r.down > 0 or r.finished is not None or r.dnf or r.pit_state is not None or r.s >= c.L:
+                r.w_n, r.w_rut, r.w_bump, r.w_row = 0, 0.0, 0.0, int(c.prog(r.s)) % wn
                 continue
             row = int(r.s) % wn
             passed = (row - r.w_row) % wn
             if 0 < passed <= 6 and not r.air and START_PAD <= row < wn - 2:
                 ir = r.w_rut / r.w_n * RUT_PASS
                 ib = r.w_bump / r.w_n * BUMP_PASS
-                b = c.wbin(r.d, c.hw[int(r.s * 4.0) % c.n])
+                b = c.wbin(r.d, c.hw[c.ix(r.s)])
                 ir *= 1.0 + 2.0 * r.moist_here
                 wx = self.wx
                 for m in range(1, passed + 1):
@@ -1669,21 +1833,22 @@ class Race:
             fl = (1 if r.air else 0) | (2 if r.down > 0 else 0) | (4 if r.finished is not None else 0) \
                 | (8 if r.pit_state is not None else 0) | (16 if r.steaming else 0) | (32 if r.dnf else 0)
             cc = r.c
-            vals = (r.s * 10, r.d * 100, r.z * 100, _wrap(r.pitch) * 1000, _wrap(r.roll) * 1000, _wrap(r.psi + r.whip) * 1000,
+            vals = (r.s * 4, r.d * 100, r.z * 100, _wrap(r.pitch) * 1000, _wrap(r.roll) * 1000, _wrap(r.psi + r.whip) * 1000,
                     r.susp_f * 1000, (0.0 if r.stalled else r.rpm) * 0.1, r.tire * 1000, r.v * 100, fl, r.lap,
                     cc["throttle"] * 1000, max(cc["front_brake"], cc["rear_brake"]) * 1000, cc["steer"] * 1000,
                     r.susp_r * 1000, r.gear, max(0.0, r.down) * 100,
                     r.coolant * 10, r.mud * 10, r.stamina * 1000, r.dirt * 1000, r.clog * 1000, self.wx.rain * 1000)
             if r.down > 0:
-                vals += (r.rs * 10, r.rd * 100, r.rz * 100, CRASH_STATES.get(r.crash_state, 0),
+                vals += (r.rs * 4, r.rd * 100, r.rz * 100, CRASH_STATES.get(r.crash_state, 0),
                          _wrap(r.rpitch) * 1000, _wrap(r.rroll) * 1000, _wrap(r.ryaw) * 1000)
             else:
-                vals += (r.s * 10, r.d * 100, r.z * 100, 0, r.pitch * 1000, r.roll * 1000, (r.psi + r.whip) * 1000)
+                vals += (r.s * 4, r.d * 100, r.z * 100, 0, r.pitch * 1000, r.roll * 1000, (r.psi + r.whip) * 1000)
             lim = (1 if r.rpm >= r.lim - 50 and not r.stalled else 0) | (2 if r.slip > 0.15 else 0) \
                 | (4 if r.coolant > WARN_C else 0) | (8 if r.stamina < 0.3 else 0)
             vals += (cc["clutch"] * 1000, cc["front_brake"] * 1000, cc["rear_brake"] * 1000, cc["rider_lean_x"] * 1000,
                      cc["rider_lean_y"] * 1000, r.stance * 1000, r.pump * 1000, min(1.5, r.slip) * 1000, r.grip_f * 1000,
-                     min(2.0, r.lat_ratio) * 1000, TRIMS.index(r.trim), max(-1.5, min(1.5, r.want_lean)) * 1000, lim)
+                     min(2.0, r.lat_ratio) * 1000, TRIMS.index(r.trim), max(-1.5, min(1.5, r.want_lean)) * 1000, lim,
+                     r.dust_here * 1000)
             for x in vals:
                 x = int(round(x))
                 out.append(32767 if x > 32767 else -32768 if x < -32768 else x)
