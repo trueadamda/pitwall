@@ -322,6 +322,8 @@ class Live:
         os.replace(tmp, p)
 
     def write_state(self):
+        if self.st.get("event") is None:
+            return              # still waiting to start: the previous event's podium owns state.json until then
         if self._load("state.json").get("header", 0) > self.st["header"]:
             return                                   # the next event has taken over
         self.st["updated"] = time.time()
